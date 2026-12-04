@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace BarotraumaMCP;
 
@@ -34,13 +37,71 @@ internal sealed class LocalGame
         return pids.ToArray();
     }
 
+    internal (string? Status, string Reason) DiagnoseOffline(bool running, Exception? error)
+    {
+        string reason = error?.Message ?? "not ready";
+        if (!running || error is not IOException) return (null, reason);
+        const string mod = "BarotraumaMCP";
+        const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+        static string? Attr(XElement e, string name) =>
+            e.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals(name, ignoreCase))?.Value;
+        static IEnumerable<XElement> Children(XContainer? e, string name) =>
+            e?.Elements().Where(c => c.Name.LocalName.Equals(name, ignoreCase)) ?? [];
+        static XElement? ReadRoot(string path)
+        {
+            try { return XDocument.Load(path).Root; }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+        try
+        {
+            string dir = Dir, folder = Path.Combine(dir, "LocalMods", mod);
+            string manifest = Path.Combine(folder, "filelist.xml");
+            var config = ReadRoot(Path.Combine(dir, "config_player.xml"));
+            var packages = Children(config, "contentpackages").FirstOrDefault();
+            var regular = Children(packages, "regularpackages").FirstOrDefault();
+            bool enabled = Children(regular, "package").Any(p =>
+                string.Equals(Attr(p, "name"), mod, ignoreCase) ||
+                (Attr(p, "path") is { Length: > 0 } path &&
+                 Path.GetFullPath(path.Replace('\\', '/'), dir).Equals(manifest, ignoreCase)));
+            if (!enabled) return ("Disabled", "BarotraumaMCP is disabled. Enable it in the game's Mods menu and apply the changes.");
+
+            string dll = Path.Combine(folder, "bin/Mac/Client/BarotraumaMCPClient.dll");
+            using var stream = File.OpenRead(dll);
+            string hash = Convert.ToHexString(MD5.HashData(stream));
+            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            var approvals = ReadRoot(Path.Combine(dir, "Data/approvedassemblies.xml"));
+            foreach (var entry in approvals?.Elements() ?? [])
+            {
+                string? path = Attr(entry, "filePath"), saved = Attr(entry, "hash");
+                if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(saved)) continue;
+                if (saved.Length is < 7 or > 32 || !saved.All(Uri.IsHexDigit)) return (null, reason);
+                hashes[path] = saved;
+            }
+            // Native Md5Hash accepts a 7-32 digit prefix, and approval paths are case-sensitive.
+            bool Matches(string saved) => hash.StartsWith(saved, ignoreCase);
+            string status = hashes.TryGetValue(dll, out var previous)
+                ? (Matches(previous) ? "Approved" : "Modified")
+                : (hashes.Values.Any(Matches) ? "Moved" : "New");
+            // A valid package signature exempts the plugin from the game's approval prompt.
+            if (status == "Approved" || File.Exists(Path.Combine(folder, "assemblies.sig"))) return (status, reason);
+            string change = status switch { "Modified" => "has changed", "Moved" => "has moved", _ => "has not been approved" };
+            return (status, $"BarotraumaMCPClient.dll {change}. Confirm the plugin approval prompt in the game window.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
+        {
+            return (null, reason);
+        }
+    }
+
     internal async Task Launch()
     {
         if (Pids().Length > 0) return;
         string app = Path.GetFullPath(Path.Combine(Dir, "../.."));
         if (!app.EndsWith(".app", StringComparison.OrdinalIgnoreCase) || !File.Exists(Path.Combine(Dir, "Barotrauma")))
             throw new InvalidOperationException("Missing Barotrauma.app executable in configured game directory.");
-        var result = await Run("/usr/bin/open", ["-a", app], Dir, 15);
+        // Provide Barotrauma's Steam AppID so SteamAPI_Init succeeds when launching the .app directly.
+        var result = await Run("/usr/bin/open", ["--env", "SteamAppId=602960", "-a", app], Dir, 15);
         if (result.exitCode != 0) throw new InvalidOperationException(result.output);
     }
 

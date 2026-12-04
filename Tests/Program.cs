@@ -53,7 +53,12 @@ internal static class Program
         using var rpc = new HostClient(host, scratch, port);
         rpc.Handshake("2025-11-25").GetAwaiter().GetResult();
         rpc.CheckCatalog().GetAwaiter().GetResult();
-        Check(!rpc.Value("game_status").Result.GetProperty("online").GetBoolean(), "host available before game");
+        var offline = rpc.Value("game_status").Result;
+        Check(!offline.GetProperty("online").GetBoolean() && offline.GetProperty("approvalStatus").ValueKind == JsonValueKind.Null,
+            "host available before game without attributing offline status to approval");
+        string pkgDir = Directory.CreateDirectory("LocalMods/BarotraumaMCP").FullName;
+        Directory.CreateSymbolicLink(Path.Combine(pkgDir, "bin"), Path.Combine(root, "bin"));
+        foreach (string name in new[] { "filelist.xml", "PluginInfo.xml" }) File.Copy(Path.Combine(root, name), Path.Combine(pkgDir, name));
         // Verify macOS executable-path matching without starting the player's application.
         string fixtureDir = Directory.CreateDirectory("LocalMods/ProcessFixture").FullName;
         File.WriteAllText(Path.Combine(fixtureDir, "Barotrauma.csproj"), """
@@ -73,6 +78,7 @@ internal static class Program
                 var status = rpc.Value("game_status").GetAwaiter().GetResult();
                 Check(status.GetProperty("running").GetBoolean() && status.GetProperty("pids").EnumerateArray().Any(id => id.GetInt32() == sleeper.Id) &&
                     !status.GetProperty("online").GetBoolean(), "matched macOS process by executable path while its plugin was offline");
+                CheckApproval(rpc, pkgDir);
             }
             finally { sleeper.StandardInput.Close(); if (!sleeper.WaitForExit(3000)) sleeper.Kill(); }
         }
@@ -91,9 +97,6 @@ internal static class Program
         Directory.CreateSymbolicLink("LocalMods/link", scratch);
         rpc.Fails("build_mod", new { mod = "link" }, "symbolic").Wait();
 
-        string pkgDir = Directory.CreateDirectory("LocalMods/BarotraumaMCP").FullName;
-        Directory.CreateSymbolicLink(Path.Combine(pkgDir, "bin"), Path.Combine(root, "bin"));
-        foreach (string name in new[] { "filelist.xml", "PluginInfo.xml" }) File.Copy(Path.Combine(root, name), Path.Combine(pkgDir, name));
         var mcp = Package(pkgDir);
         var target = Package(dummy);
         var dummyFile = target.Files.OfType<PluginInfoFile>().Single();
@@ -125,6 +128,34 @@ internal static class Program
             }
         }
         finally { dummyFile.UnloadFile(); talent.UnloadFile(); regular.Clear(); }
+    }
+
+    private static void CheckApproval(HostClient rpc, string pkgDir)
+    {
+        void Expect(string state, string reason)
+        {
+            var status = rpc.Value("game_status").GetAwaiter().GetResult();
+            Check(status.GetProperty("approvalStatus").ValueEquals(state) && status.GetProperty("reason").GetString()!.Contains(reason),
+                "offline game_status reports " + state);
+        }
+        string dll = Path.Combine(pkgDir, "bin/Mac/Client/BarotraumaMCPClient.dll");
+        string hash = Md5Hash.CalculateForFile(dll, Md5Hash.StringHashOptions.BytePerfect).StringRepresentation;
+        Directory.CreateDirectory("Data");
+        void Save(string path, string approved) =>
+            new XElement("ApprovedAssemblies", new XElement("ApprovedAssembly", new XAttribute("filePath", path),
+                new XAttribute("hash", approved))).Save("Data/approvedassemblies.xml");
+
+        Expect("Disabled", "Enable it");
+        File.WriteAllText("config_player.xml", "<config><contentpackages><regularpackages><package path='LocalMods/BarotraumaMCP/filelist.xml'/></regularpackages></contentpackages></config>");
+        Expect("New", "approval prompt");
+        Save(dll + ".old", hash);
+        Expect("Moved", "has moved");
+        Save(dll, new string('0', 32));
+        Expect("Modified", "has changed");
+        rpc.Fails("launch_game", new { wait_ready_seconds = 1 }, "approval prompt in the game window").GetAwaiter().GetResult();
+        Save(dll, hash);
+        Expect("Approved", "offline");
+        rpc.Fails("launch_game", new { wait_ready_seconds = 1 }, "offline").GetAwaiter().GetResult();
     }
 
     private static RegularPackage Package(string dir)

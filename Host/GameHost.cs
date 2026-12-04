@@ -41,7 +41,11 @@ internal sealed class GameHost : IDisposable
             case "game_status":
                 var pids = game.Pids();
                 try { return Json(new { running = pids.Length > 0, pids, online = true, health = await Request("health") }); }
-                catch (Exception ex) { return Json(new { running = pids.Length > 0, pids, online = false, reason = ex.Message }); }
+                catch (Exception ex)
+                {
+                    var (approvalStatus, reason) = game.DiagnoseOffline(pids.Length > 0, ex);
+                    return Json(new { running = pids.Length > 0, pids, online = false, approvalStatus, reason });
+                }
             case "launch_game":
                 await game.Launch();
                 int wait = a.Int("wait_ready_seconds", 0, 0, 60);
@@ -67,7 +71,7 @@ internal sealed class GameHost : IDisposable
     private async Task<JsonElement> WaitReady(int seconds, bool mainMenu = false)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        string reason = "not ready";
+        Exception? lastError = null;
         try
         {
             while (true)
@@ -75,13 +79,19 @@ internal sealed class GameHost : IDisposable
                 try
                 {
                     var health = await Request("health", token: timeout.Token);
-                    if (health.GetProperty("alive").GetBoolean() && (!mainMenu || health.GetProperty("mainMenu").GetBoolean())) return health;
+                    lastError = null;
+                    bool screenReady = health.TryGetProperty("screen", out var screen) && screen.ValueKind == JsonValueKind.String;
+                    if (health.GetProperty("alive").GetBoolean() && screenReady && (!mainMenu || health.GetProperty("mainMenu").GetBoolean())) return health;
                 }
-                catch (Exception ex) when (!timeout.IsCancellationRequested) { reason = ex.Message; }
+                catch (Exception ex) when (!timeout.IsCancellationRequested) { lastError = ex; }
                 await Task.Delay(250, timeout.Token);
             }
         }
-        catch (OperationCanceledException) { throw new TimeoutException($"Plugin not ready after {seconds}s: {reason}"); }
+        catch (OperationCanceledException)
+        {
+            var diagnosis = game.DiagnoseOffline(game.Pids().Length > 0, lastError);
+            throw new TimeoutException($"Plugin not ready after {seconds}s: {diagnosis.Reason}");
+        }
     }
 
     private async Task<object> Reload(JsonElement a)
