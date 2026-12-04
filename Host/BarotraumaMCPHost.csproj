@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/*.cs" />
+    <Compile Include="../Source/WireJson.cs" />
   </ItemGroup>
 </Project>

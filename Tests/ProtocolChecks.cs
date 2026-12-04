@@ -54,7 +54,23 @@ internal sealed class HostClient : IDisposable
         var list = await Rpc("tools/list", new { });
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
         const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character plugin_unload plugin_load";
-        Program.Check(names.SequenceEqual(expected.Split(' ').Order()), "all 21 dev tool schemas advertised");
+        const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics click_ui";
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 27 dev tool schemas advertised");
+        foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" ? "Missing" : "Unknown");
+        await Fails("pause_game", new { paused = 1 }, "paused");
+        await Fails("step_frames", new { frames = 61 }, "frames");
+        await Fails("step_frames", new { frames = 0 }, "frames");
+        await Fails("control_character", new { action = "aim", aim = new { x = 1 } }, "Missing y");
+        await Fails("control_character", new { action = "aim" }, "combination");
+        await Fails("control_character", new { action = "shoot", aim = new { x = 1, y = 2 }, targetEntityId = 2 }, "Conflicting");
+        await Fails("control_character", new { action = "shoot", shots = 1, duration_ms = 25 }, "Conflicting");
+        await Fails("control_character", new { action = "shoot", duration_ms = 15 }, "duration_ms");
+        await Fails("control_character", new { action = "shoot", duration_ms = 5001 }, "duration_ms");
+        await Fails("control_character", new { action = "reload", shots = 2 }, "combination");
+        await Fails("control_character", new { action = "select_slot" }, "combination");
+        await Fails("control_character", new { action = "select_slot", slot = 12 }, "slot");
+        await Fails("click_ui", new { nodeId = 1, query = "GUIButton" }, "combination");
+        await Fails("combat_metrics", new { action = "bad" }, "action");
     }
 
     internal Task<JsonElement> Call(string name, object? args = null) => Rpc("tools/call", new { name, arguments = args ?? new { } });

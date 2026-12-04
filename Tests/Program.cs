@@ -199,7 +199,7 @@ internal static class Program
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void TickNativeHooks()
+    internal static void TickNativeHooks()
     {
         foreach (var hook in Hooks()) hook(0.016f);
     }
@@ -209,6 +209,12 @@ internal static class Program
     {
         string[] Owners() => Harmony.GetAllPatchedMethods().SelectMany(m => Harmony.GetPatchInfo(m).Owners).Distinct().ToArray();
         var before = Owners();
+        var nativeConsole = typeof(GameMain).Assembly.GetType("Barotrauma.DebugConsole", true)!;
+        var message = AccessTools.DeclaredMethod(nativeConsole, "NewMessage", [typeof(string), typeof(Color), typeof(bool), typeof(bool)]);
+        string marker = "startup-" + Guid.NewGuid();
+        message.Invoke(null, [marker + "-history", Color.Yellow, false, false]);
+        AccessTools.DeclaredMethod(nativeConsole, "DequeueMessages").Invoke(null, null);
+        message.Invoke(null, [marker + "-pending", Color.Red, false, true]);
         file.LoadFile();
         try
         {
@@ -217,17 +223,23 @@ internal static class Program
             var dispatch = Harmony.GetPatchInfo(update).Postfixes.Single(p => p.PatchMethod.Name == "OnUpdate").PatchMethod;
             var asm = dispatch.DeclaringType!.Assembly;
             var tick = dispatch.CreateDelegate<Action>();
+            var begin = Harmony.GetPatchInfo(update).Prefixes.Single(p => p.PatchMethod.Name == "BeforeUpdate").PatchMethod.CreateDelegate<Action>();
             var plugin = dispatch.DeclaringType.GetField("active", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
             var weak = new WeakReference(AssemblyLoadContext.GetLoadContext(asm), true);
             var bridge = plugin.GetType().GetField("bridge", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
             var draw = bridge.GetType().GetMethod("Draw")!.CreateDelegate<Action>(bridge);
             void Pump(Task task)
             {
-                while (!task.IsCompleted) { TickNativeHooks(); tick(); draw(); Thread.Sleep(3); }
+                while (!task.IsCompleted) { begin(); TickNativeHooks(); tick(); draw(); Thread.Sleep(3); }
                 task.GetAwaiter().GetResult();
             }
             var status = rpc.Value("game_status"); Pump(status);
             Check(status.Result.GetProperty("online").GetBoolean() && status.Result.GetProperty("health").GetProperty("mainMenu").GetBoolean(), "real plugin health through stdio");
+            var history = rpc.Value("get_console_logs", new { limit = 200 }); Pump(history);
+            var early = history.Result.GetProperty("entries").EnumerateArray().Where(e => e.GetProperty("text").GetString()!.StartsWith(marker)).ToArray();
+            Check(early.Length == 2 && early[0].GetProperty("text").ValueEquals(marker + "-history") && early[0].GetProperty("level").ValueEquals("warning")
+                && early[1].GetProperty("text").ValueEquals(marker + "-pending") && early[1].GetProperty("level").ValueEquals("error"),
+                "pre-load native history and pending queue imported once in order with severity");
             if (full)
             {
                 Pump(Online(rpc, port, dummy));
@@ -255,11 +267,15 @@ internal static class Program
                 Pump(rpc.Fails("capture_screenshot", new { save_path = Path.Combine(pkgDir, "bin/through-link.png") }, "symbolic"));
                 field.SetValue(bridge, execute);
             }
+            PhaseTwo.Run(asm, rpc, Pump, tick, full);
             return weak;
         }
         finally
         {
             file.UnloadFile();
+            if (!full && Character.Controlled is { } actor)
+                Check(!actor.IsKeyDown(InputType.Aim) && !actor.IsKeyDown(InputType.Shoot), "unload releases armed character inputs");
+            PhaseTwo.RestoreMenu();
             Check(before.Order().SequenceEqual(Owners().Order()) && Hooks().All(h => h.Method.DeclaringType?.Assembly.GetName().Name != "BarotraumaMCPClient"), "native unload removed all MCP Harmony owners and callbacks");
             using var client = new TcpClient();
             try { client.Connect(IPAddress.Loopback, port); throw new Exception("Port still open."); }

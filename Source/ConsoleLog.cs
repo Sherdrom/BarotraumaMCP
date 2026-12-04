@@ -1,4 +1,9 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Barotrauma;
+using HarmonyLib;
 using Microsoft.Xna.Framework;
 
 namespace BarotraumaMCP;
@@ -9,6 +14,36 @@ internal sealed class ConsoleLog
     internal static readonly Action<string> Command = Native.GetMethod("ExecuteCommand", [typeof(string)])!.CreateDelegate<Action<string>>();
     private sealed record Entry(long seq, string level, DateTimeOffset time, string text);
     private readonly Queue<Entry> entries = new();
+    private readonly NamedEvent<ColoredText> messages = (NamedEvent<ColoredText>)AccessTools.Field(Native, "MessageHandler").GetValue(null)!;
+    private readonly Identifier subscription = "BarotraumaMCP.ConsoleLog".ToIdentifier();
+    private readonly ConditionalWeakTable<string, object> imported = new();
+
+    internal void Start()
+    {
+        lock (entries)
+        {
+            messages.Register(subscription, OnMessage);
+            var history = (List<ColoredText>)AccessTools.Field(Native, "Messages").GetValue(null)!;
+            var pending = (ConcurrentQueue<ColoredText>)AccessTools.Field(Native, "queuedMessages").GetValue(null)!;
+            foreach (var m in history.TakeLast(512)) Add(m);
+            foreach (var m in pending.ToArray())
+            {
+                // NewMessage enqueues before notifying. Both copies share its freshly formatted Time string.
+                imported.TryAdd(m.Time, string.Empty);
+                Add(m);
+            }
+        }
+    }
+
+    internal void Stop()
+    {
+        messages.Deregister(subscription);
+        lock (entries) imported.Clear();
+    }
+    private void OnMessage(ColoredText m)
+    {
+        lock (entries) { if (!imported.Remove(m.Time)) Add(m); }
+    }
     private long latest, readThrough;
     internal long Latest { get { lock (entries) return latest; } }
     internal int Unread { get { lock (entries) return entries.Count(e => e.seq > readThrough); } }
@@ -20,14 +55,12 @@ internal sealed class ConsoleLog
             e.text.Contains($"Plugin {assembly} threw an unhandled exception.", StringComparison.Ordinal));
     }
 
-    internal void Add(string text, Color color, bool isError)
+    private void Add(ColoredText m)
     {
-        string level = isError || color == Color.Red ? "error" : color == Color.Yellow ? "warning" : "info";
-        lock (entries)
-        {
-            if (entries.Count == 512) entries.Dequeue();
-            entries.Enqueue(new(++latest, level, DateTimeOffset.UtcNow, Arguments.Short(text, 2048)));
-        }
+        string level = m.IsError || m.Color == Color.Red ? "error" : m.Color == Color.Yellow ? "warning" : "info";
+        if (entries.Count == 512) entries.Dequeue();
+        entries.Enqueue(new(++latest, level, DateTimeOffset.Parse(m.Time, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeLocal).ToUniversalTime(), Arguments.Short(m.Text, 2048)));
     }
 
     internal object Read(JsonElement a)

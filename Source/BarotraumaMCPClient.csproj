@@ -12,6 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/*.cs" />
+    <Compile Include="../Host/Catalog.cs" />
     <AssemblyMetadata Include="GameVersion" Value="1.15.34.1" />
     <Reference Include="Barotrauma;BarotraumaCore;0Harmony;MonoGame.Framework.MacOS.NetStandard;Farseer.NetStandard;XNATypes;System.Collections.Immutable;System.Reflection.Metadata">
       <HintPath>$(GameDir)/%(Identity).dll</HintPath>

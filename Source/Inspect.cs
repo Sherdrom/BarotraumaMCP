@@ -130,44 +130,4 @@ internal static class Inspect
         static float Finite(JsonElement element) => float.IsFinite(element.GetSingle()) ? element.GetSingle() : throw new ArgumentException("Expected finite number.");
     }
 
-    internal static object UI(JsonElement a)
-    {
-        string q = a.Text("query", "");
-        int depth = a.Int("max_depth", 6, 0, 24), limit = a.Int("max_nodes", 120, 1, 500);
-        bool visibleOnly = a.Flag("only_visible", true);
-        var nodes = new List<object>();
-        var seen = new HashSet<GUIComponent>();
-        bool truncated = false;
-        void Visit(GUIComponent? c, int level, string? parent, bool inheritedVisible)
-        {
-            if (c == null || level > depth || !seen.Add(c)) return;
-            bool visible = inheritedVisible && c.Visible;
-            if (visibleOnly && !visible) return;
-            if (nodes.Count >= limit || seen.Count > 8192) { truncated = true; return; }
-            string type = c.GetType().Name;
-            string text = c switch
-            {
-                GUITextBox box => box.Censor ? "•••" : box.Text,
-                GUITextBlock b => b.Censor ? "•••" : b.Text?.SanitizedValue ?? "", GUIButton b => b.Text?.Value ?? "", _ => ""
-            };
-            var rect = c.Rect;
-            string path = parent == null ? type : parent + "/" + type;
-            if (Matches(type, q) || Matches(text, q))
-                nodes.Add(new { type, path, depth = level, rect = new { x = rect.X, y = rect.Y, w = rect.Width, h = rect.Height },
-                    text = Arguments.Short(text, 160), visible, children = c.CountChildren,
-                    overflowsParent = c.Parent is { } p && !p.Rect.Contains(rect) });
-            if (level >= depth) return;
-            foreach (var child in c.Children) { Visit(child, level + 1, path, visible); if (truncated) break; }
-        }
-        foreach (var box in GUIMessageBox.MessageBoxes.AsEnumerable().Reverse()) Visit(box, 0, null, true);
-        Visit(Screen.Selected?.Frame, 0, null, true);
-        if (GameMain.Instance != null)
-        {
-            // HUD overlays can have roots independent of the selected screen frame.
-            var current = (List<GUIComponent>)typeof(GUI).GetField("updateList", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-            var active = current.ToHashSet();
-            foreach (var c in current.Where(c => c.Parent == null || !active.Contains(c.Parent))) Visit(c, 0, null, true);
-        }
-        return new { nodes = nodes.ToArray(), truncated };
-    }
 }

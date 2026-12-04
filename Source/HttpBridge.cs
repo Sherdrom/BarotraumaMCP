@@ -70,6 +70,8 @@ internal sealed class HttpBridge : IDisposable
 
     internal async Task<object> Dispatch(string name, JsonElement body, CancellationToken stop = default)
     {
+        if (name is "click_ui" or "pause_game" or "step_frames" or "control_character" or "get_perf_stats" or "combat_metrics")
+            Catalog.Validate(name, body);
         var queue = name == "capture_screenshot" ? frames : pending;
         if (queue.Count >= 64) throw new ApiError(503, "Game request queue is full.");
         var result = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -94,6 +96,11 @@ internal sealed class HttpBridge : IDisposable
         try
         {
             var value = await result.Task.ConfigureAwait(false);
+            if (value is Task<object> step)
+            {
+                try { return await step.WaitAsync(TimeSpan.FromSeconds(11), stopping.Token).ConfigureAwait(false); }
+                catch (TimeoutException) { throw new ApiError(504, "Game stopped updating during frame step."); }
+            }
             if (value is not WeakReference oldContext) return value;
             // Finalizers may need another game update. Verify collection off the render thread.
             for (int i = 0; oldContext.IsAlive && i < 12; i++)
