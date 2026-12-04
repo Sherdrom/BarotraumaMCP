@@ -1,0 +1,11 @@
+Source/bin
+Source/obj
+Host/bin
+Host/obj
+Tests/bin
+Tests/obj
+**/*.user
+**/launchSettings.json
+.vs
+.codegraph
+.DS_Store

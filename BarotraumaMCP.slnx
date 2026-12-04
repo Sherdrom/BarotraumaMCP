@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Host/BarotraumaMCPHost.csproj" />
+  <Project Path="Source/BarotraumaMCPClient.csproj" />
+  <Project Path="Tests/Smoke.csproj" />
+</Solution>

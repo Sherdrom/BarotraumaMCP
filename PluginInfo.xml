@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PluginInfos notsyncedinmultiplayer="true">
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Mac/Client/BarotraumaMCPClient.dll" platforms="Mac" targets="Client" />
+</PluginInfos>

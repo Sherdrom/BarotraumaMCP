@@ -1,0 +1,304 @@
+using System.Net;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using System.Text.Json;
+using System.Xml.Linq;
+using Barotrauma;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+
+namespace Smoke;
+
+internal static class Program
+{
+    internal static void Check(bool ok, string label)
+    {
+        if (!ok) throw new InvalidOperationException(label);
+        Console.WriteLine("PASS " + label);
+    }
+    static int Main()
+    {
+        try { Run(); return 0; } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+    private static void Run()
+    {
+        string root = Environment.CurrentDirectory, game = Path.GetFullPath("../..");
+        AssemblyLoadContext.Default.Resolving += (context, name) =>
+        {
+            string path = Path.Combine(game, name.Name + ".dll");
+            return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+        };
+        string scratch = Directory.CreateDirectory(Path.Combine(root, "Tests/obj/smoke-" + Guid.NewGuid().ToString("N"))).FullName;
+        try { Directory.SetCurrentDirectory(scratch); ExerciseHost(root, scratch, game); }
+        finally { Directory.SetCurrentDirectory(root); Directory.Delete(scratch, true); }
+    }
+
+    private static void ExerciseHost(string root, string scratch, string game)
+    {
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        int port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        socket.Stop();
+        Environment.SetEnvironmentVariable("BAROTRAUMA_MCP_PORT", port.ToString());
+        string config = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        string host = Path.Combine(root, $"Host/bin/{config}/net8.0/BarotraumaMCPHost.dll");
+        foreach (var version in new[] { "2024-11-05", "2025-03-26", "2025-06-18" })
+        {
+            using var older = new HostClient(host, scratch, port);
+            older.Handshake(version).GetAwaiter().GetResult();
+        }
+        using var rpc = new HostClient(host, scratch, port);
+        rpc.Handshake("2025-11-25").GetAwaiter().GetResult();
+        rpc.CheckCatalog().GetAwaiter().GetResult();
+        Check(!rpc.Value("game_status").Result.GetProperty("online").GetBoolean(), "host available before game");
+        // Verify macOS executable-path matching without starting the player's application.
+        string fixtureDir = Directory.CreateDirectory("LocalMods/ProcessFixture").FullName;
+        File.WriteAllText(Path.Combine(fixtureDir, "Barotrauma.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+              <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RollForward>Major</RollForward>
+              <OutputPath>../../</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+            </PropertyGroup></Project>
+            """);
+        File.WriteAllText(Path.Combine(fixtureDir, "Program.cs"), "System.Console.WriteLine(\"ready\"); System.Console.ReadLine();");
+        rpc.Value("build_mod", new { mod = "ProcessFixture", project = "Barotrauma.csproj" }).GetAwaiter().GetResult();
+        var fixture = new ProcessStartInfo(Path.Combine(scratch, "Barotrauma")) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
+        using (var sleeper = Process.Start(fixture)!)
+        {
+            try
+            {
+                Check(sleeper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).Result == "ready", "isolated process fixture started");
+                var status = rpc.Value("game_status").GetAwaiter().GetResult();
+                Check(status.GetProperty("running").GetBoolean() && status.GetProperty("pids").EnumerateArray().Any(id => id.GetInt32() == sleeper.Id) &&
+                    !status.GetProperty("online").GetBoolean(), "matched macOS process by executable path while its plugin was offline");
+            }
+            finally { sleeper.StandardInput.Close(); if (!sleeper.WaitForExit(3000)) sleeper.Kill(); }
+        }
+        rpc.Fails("list_mods", new { }, "offline").Wait();
+        File.WriteAllText("crashreport-old.log", "older");
+        File.SetLastWriteTimeUtc("crashreport-old.log", DateTime.UtcNow.AddDays(-1));
+        File.WriteAllText("crashreport.log", "stack trace");
+        var crash = rpc.Value("read_crash_logs", new { limit = 1, max_chars = 5 }).Result;
+        Check(crash.GetArrayLength() == 1 && crash[0].GetProperty("text").ValueEquals("stack") && crash[0].GetProperty("truncated").GetBoolean(), "offline newest crash log and truncation");
+        string dummy = Directory.CreateDirectory("LocalMods/Dummy").FullName;
+        CreateDummy(dummy, game);
+        var build = rpc.Value("build_mod", new { mod = "Dummy", configuration = "Debug" }).Result;
+        Check(build.GetProperty("exitCode").GetInt32() == 0 && build.GetProperty("elapsedMs").GetInt64() > 0, "offline build of real plugin project");
+        rpc.Fails("build_mod", new { mod = "../Dummy" }, "folder").Wait();
+        rpc.Fails("build_mod", new { mod = "Dummy", project = "../escape.csproj" }, "relative path").Wait();
+        Directory.CreateSymbolicLink("LocalMods/link", scratch);
+        rpc.Fails("build_mod", new { mod = "link" }, "symbolic").Wait();
+
+        string pkgDir = Directory.CreateDirectory("LocalMods/BarotraumaMCP").FullName;
+        Directory.CreateSymbolicLink(Path.Combine(pkgDir, "bin"), Path.Combine(root, "bin"));
+        foreach (string name in new[] { "filelist.xml", "PluginInfo.xml" }) File.Copy(Path.Combine(root, name), Path.Combine(pkgDir, name));
+        var mcp = Package(pkgDir);
+        var target = Package(dummy);
+        var dummyFile = target.Files.OfType<PluginInfoFile>().Single();
+        var mcpFile = mcp.Files.OfType<PluginInfoFile>().Single();
+        var talent = target.Files.OfType<TalentsFile>().Single();
+        // No SDL window or enabled player packages. Supply only the menu identity and fixture package list.
+        typeof(Screen).GetProperty("Selected")!.SetValue(null, RuntimeHelpers.GetUninitializedObject(typeof(MainMenuScreen)));
+        var blank = Path.GetFullPath("core.xml");
+        File.WriteAllText(blank, "<contentpackage name='SmokeCore' corepackage='true' gameversion='1.15.34.1'/>");
+        var core = new CorePackage(XDocument.Load(blank), blank);
+        typeof(ContentPackageManager.EnabledPackages).GetProperty("Core")!.SetValue(null, core);
+        var regular = (List<RegularPackage>)ContentPackageManager.EnabledPackages.Regular;
+        regular.AddRange([mcp, target]);
+        talent.LoadFile();
+        dummyFile.LoadFile();
+        dummyFile.FinalizeLoad();
+        try
+        {
+            Check(File.ReadAllText("dummy-state") == "ready-v1", "native loader initialized dummy v1");
+            for (int cycle = 1; cycle <= 2; cycle++)
+            {
+                var weak = ExercisePlugin(mcpFile, rpc, port, pkgDir, dummy, cycle == 1);
+                for (int i = 0; weak.IsAlive && i < 60; i++)
+                {
+                    GC.Collect(); GC.WaitForPendingFinalizers(); Thread.Sleep(30);
+                }
+                Check(!weak.IsAlive, $"cycle {cycle}: MCP PluginLoadContext collected");
+                Check(!rpc.Value("game_status").Result.GetProperty("online").GetBoolean(), "same stdio host remains usable after unload");
+            }
+        }
+        finally { dummyFile.UnloadFile(); talent.UnloadFile(); regular.Clear(); }
+    }
+
+    private static RegularPackage Package(string dir)
+    {
+        var manifest = Path.Combine(dir, "filelist.xml");
+        return new RegularPackage(XDocument.Load(manifest), manifest);
+    }
+
+    private static void CreateDummy(string dir, string game)
+    {
+        var project = new XDocument(new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+            new XElement("PropertyGroup", new XElement("TargetFramework", "net8.0"), new XElement("Company", "Smoke"), new XElement("Version", "1.0.0")),
+            new XElement("ItemGroup", new XElement("AssemblyMetadata", new XAttribute("Include", "GameVersion"), new XAttribute("Value", "1.15.34.1")),
+                new XElement("Reference", new XAttribute("Include", "Barotrauma"), new XElement("HintPath", Path.Combine(game, "Barotrauma.dll")), new XElement("Private", "false")))));
+        project.Save(Path.Combine(dir, "Dummy.csproj"));
+        File.WriteAllText(Path.Combine(dir, "filelist.xml"), "<contentpackage name='Dummy' gameversion='1.15.34.1'><PluginInfo file='%ModDir%/PluginInfo.xml'/><Talents file='%ModDir%/Talent.xml'/></contentpackage>");
+        File.WriteAllText(Path.Combine(dir, "Talent.xml"), "<Talents><Talent identifier='smoketalent'/></Talents>");
+        File.WriteAllText(Path.Combine(dir, "PluginInfo.xml"), "<PluginInfos><MainAssemblyInfo assemblypath='%ModDir%/bin/Debug/net8.0/Dummy.dll' platforms='Mac' targets='Client'/></PluginInfos>");
+        File.WriteAllText(Path.Combine(dir, "Dummy.cs"), """
+            using Barotrauma.Plugins;
+            using System.IO;
+            public class Dummy : IBarotraumaPlugin
+            {
+                public void Init()
+                {
+                    PluginServiceProvider.GetService<ISimpleHookService>().RegisterHook<Barotrauma.PluginOnPostUpdateDelegate>(Tick);
+                    File.AppendAllText("dummy-events", "init-v1 ");
+                }
+                private void Tick(float dt) { }
+                public void OnContentLoaded() { File.WriteAllText("dummy-state", "ready-v1"); PluginServiceProvider.GetService<IDebugConsole>().AddWarning("dummy-v1"); }
+                public void Dispose() => File.AppendAllText("dummy-events", "unload-v1 ");
+            }
+            """);
+    }
+
+    private static PluginOnPostUpdateDelegate[] Hooks()
+    {
+        var data = typeof(RegularPackage).Assembly.GetType("Barotrauma.PluginData", true)!;
+        var hooks = data.GetMethod("GetHooks", BindingFlags.NonPublic | BindingFlags.Static)!.MakeGenericMethod(typeof(PluginOnPostUpdateDelegate)).Invoke(null, null);
+        return ((IEnumerable<Delegate>)hooks!).Cast<PluginOnPostUpdateDelegate>().ToArray();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void TickNativeHooks()
+    {
+        foreach (var hook in Hooks()) hook(0.016f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference ExercisePlugin(PluginInfoFile file, HostClient rpc, int port, string pkgDir, string dummy, bool full)
+    {
+        string[] Owners() => Harmony.GetAllPatchedMethods().SelectMany(m => Harmony.GetPatchInfo(m).Owners).Distinct().ToArray();
+        var before = Owners();
+        file.LoadFile();
+        try
+        {
+            file.FinalizeLoad();
+            var update = AccessTools.DeclaredMethod(typeof(GameMain), "Update", [typeof(GameTime)]);
+            var dispatch = Harmony.GetPatchInfo(update).Postfixes.Single(p => p.PatchMethod.Name == "OnUpdate").PatchMethod;
+            var asm = dispatch.DeclaringType!.Assembly;
+            var tick = dispatch.CreateDelegate<Action>();
+            var plugin = dispatch.DeclaringType.GetField("active", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+            var weak = new WeakReference(AssemblyLoadContext.GetLoadContext(asm), true);
+            var bridge = plugin.GetType().GetField("bridge", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
+            var draw = bridge.GetType().GetMethod("Draw")!.CreateDelegate<Action>(bridge);
+            void Pump(Task task)
+            {
+                while (!task.IsCompleted) { TickNativeHooks(); tick(); draw(); Thread.Sleep(3); }
+                task.GetAwaiter().GetResult();
+            }
+            var status = rpc.Value("game_status"); Pump(status);
+            Check(status.Result.GetProperty("online").GetBoolean() && status.Result.GetProperty("health").GetProperty("mainMenu").GetBoolean(), "real plugin health through stdio");
+            if (full)
+            {
+                Pump(Online(rpc, port, dummy));
+                var field = bridge.GetType().GetField("execute", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var execute = (Func<string, JsonElement, object>)field.GetValue(bridge)!;
+                int captures = 0;
+                var encode = asm.GetType("BarotraumaMCP.Screenshot")!.GetMethod("Encode", BindingFlags.Static | BindingFlags.NonPublic)!;
+                field.SetValue(bridge, (Func<string, JsonElement, object>)((tool, a) =>
+                {
+                    if (tool != "capture_screenshot") return execute(tool, a);
+                    captures++;
+                    return encode.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [new[] { Color.Red, Color.Green, Color.Blue, Color.Yellow }, 4, 1, a, pkgDir], null)!;
+                }));
+                // Don't pump Draw until the first capture has already expired.
+                rpc.CheckPingDuringCapture().GetAwaiter().GetResult();
+                draw();
+                Check(captures == 0, "expired frame request discarded");
+                string path = Path.Combine(pkgDir, "fixture.png");
+                var img = rpc.Call("capture_screenshot", new { max_side = 2, save_path = path });
+                Pump(img);
+                PngCheck.Verify(img.Result, path);
+                Check(captures == 1, "one requested frame consumed");
+                Pump(rpc.Fails("capture_screenshot", new { save_path = path }, "exist"));
+                Pump(rpc.Fails("capture_screenshot", new { save_path = Path.Combine(dummy, "outside.png") }, "inside this mod"));
+                Pump(rpc.Fails("capture_screenshot", new { save_path = Path.Combine(pkgDir, "bin/through-link.png") }, "symbolic"));
+                field.SetValue(bridge, execute);
+            }
+            return weak;
+        }
+        finally
+        {
+            file.UnloadFile();
+            Check(before.Order().SequenceEqual(Owners().Order()) && Hooks().All(h => h.Method.DeclaringType?.Assembly.GetName().Name != "BarotraumaMCPClient"), "native unload removed all MCP Harmony owners and callbacks");
+            using var client = new TcpClient();
+            try { client.Connect(IPAddress.Loopback, port); throw new Exception("Port still open."); }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused) { Check(true, "unloaded port refused connections"); }
+        }
+    }
+
+    private static async Task Online(HostClient rpc, int port, string dummy)
+    {
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        foreach (string header in new[] { "Origin", "Host" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/health");
+            request.Headers.TryAddWithoutValidation(header, "example.invalid");
+            using var response = await http.SendAsync(request);
+            Check(response.StatusCode == HttpStatusCode.Forbidden, "rejected " + header);
+        }
+        var mods = await rpc.Value("list_mods");
+        Check(mods.GetProperty("packages").GetArrayLength() == 3 && mods.GetProperty("plugins").GetArrayLength() == 2, "enabled package order and loaded plugins");
+        var patches = await rpc.Value("list_harmony_patches", new { query = "GameMain." });
+        Check(patches.EnumerateArray().Any(p => p.GetProperty("method").GetString()!.Contains("Draw(") && p.GetProperty("postfix").GetArrayLength() > 0), "Draw Harmony owner");
+        var logs = await rpc.Value("get_console_logs");
+        long since = logs.GetProperty("seq").GetInt64();
+        var native = typeof(GameMain).Assembly.GetType("Barotrauma.DebugConsole")!;
+        var message = native.GetMethod("NewMessage", BindingFlags.NonPublic | BindingFlags.Static, [typeof(string), typeof(Color), typeof(bool), typeof(bool)])!;
+        message.Invoke(null, ["red fixture", Color.Red, false, true]);
+        message.Invoke(null, ["yellow fixture", Color.Yellow, false, false]);
+        var red = await rpc.Value("get_console_logs", new { since, level = "error" });
+        var yellow = await rpc.Value("get_console_logs", new { since, level = "warning" });
+        Check(red.GetProperty("entries").GetArrayLength() == 1 && red.GetProperty("entries")[0].GetProperty("text").ValueEquals("red fixture") &&
+            yellow.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture"), "native console capture, severity and cursor");
+        var later = await rpc.Value("get_console_logs", new { since = yellow.GetProperty("seq") });
+        Check(later.GetProperty("entries").GetArrayLength() == 0, "incremental log cursor excludes prior entries");
+        var talent = await rpc.Value("inspect_prefab", new { category = "talent", identifier = "smoketalent" });
+        Check(talent[0].GetProperty("package").ValueEquals("Dummy") && talent[0].GetProperty("path").GetString()!.EndsWith("Talent.xml"), "effective native prefab and source");
+        Check((await rpc.Value("inspect_entity", new { query = "missing" })).GetArrayLength() == 0, "empty entity search");
+        await rpc.Fails("inspect_entity", new { id = 60000 }, "not found");
+        Check((await rpc.Value("inspect_ui", new { max_depth = 0, max_nodes = 1 })).GetProperty("nodes").GetArrayLength() == 0, "headless UI bounds");
+        await rpc.Fails("inspect_ui", new { max_nodes = 0 }, "max_nodes");
+        var frame = new GUIFrame(new RectTransform(new Point(100, 100), isFixedSize: true), style: null);
+        _ = new GUIFrame(new RectTransform(new Point(150, 20), frame.RectTransform, isFixedSize: true), style: null);
+        _ = new GUIFrame(new RectTransform(new Point(10, 10), frame.RectTransform, isFixedSize: true), style: null) { Visible = false };
+        GUIMessageBox.MessageBoxes.Add(frame);
+        try
+        {
+            var tree = (await rpc.Value("inspect_ui", new { query = "GUIFrame" })).GetProperty("nodes");
+            Check(tree.GetArrayLength() == 2 && tree[1].GetProperty("rect").GetProperty("w").GetInt32() == 150 &&
+                tree[1].GetProperty("overflowsParent").GetBoolean(), "real GUIFrame tree detects overflow and excludes hidden control");
+            var hidden = (await rpc.Value("inspect_ui", new { only_visible = false })).GetProperty("nodes");
+            Check(hidden.GetArrayLength() == 3 && !hidden[2].GetProperty("visible").GetBoolean(), "optional hidden controls");
+        }
+        finally { GUIMessageBox.MessageBoxes.Remove(frame); }
+        await rpc.Fails("plugin_unload", new { mod = "BarotraumaMCP" }, "itself");
+        await rpc.Fails("reload_mod", new { mod = "BarotraumaMCP", fallback_restart = true }, "itself");
+        var src = Path.Combine(dummy, "Dummy.cs");
+        File.WriteAllText(src, File.ReadAllText(src).Replace("v1", "v2"));
+        var reload = await rpc.Value("reload_mod", new { mod = "Dummy", build = true });
+        Check(reload.GetProperty("unloaded").GetProperty("contextCollected").GetBoolean() &&
+            reload.GetProperty("build").GetProperty("exitCode").GetInt32() == 0 && reload.GetProperty("loaded").GetProperty("diagnostics").ToString().Contains("dummy-v2") &&
+            File.ReadAllText("dummy-state") == "ready-v2" && File.ReadAllText("dummy-events") == "init-v1 unload-v1 init-v2 ", "real unload / GC / rebuild / reload / v2 callback and warning");
+        string working = File.ReadAllText(src);
+        File.AppendAllText(src, "\ninvalid C#");
+        var failed = await rpc.Call("reload_mod", new { mod = "Dummy", fallback_restart = true });
+        var details = JsonSerializer.Deserialize<JsonElement>(failed.GetProperty("content")[0].GetProperty("text").GetString()!);
+        Check(failed.GetProperty("isError").GetBoolean() && details.GetProperty("build").GetProperty("exitCode").GetInt32() != 0 &&
+            details.GetProperty("restored").GetProperty("loaded").GetBoolean(), "failed rebuild reports compiler error and restores prior working DLL");
+        File.WriteAllText(src, working.Replace("File.WriteAllText(\"dummy-state\", \"ready-v2\");",
+            "if (File.Exists(\"dummy-state\")) throw new System.Exception(\"fixture load failure\");"));
+        await rpc.Fails("reload_mod", new { mod = "Dummy" }, "OnContentLoaded failed");
+        Check(!(await rpc.Value("list_mods")).GetProperty("plugins").EnumerateArray().Any(p => p.GetProperty("package").ValueEquals("Dummy")),
+            "failed initialization removed partially loaded plugin");
+    }
+}

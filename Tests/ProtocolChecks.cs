@@ -1,0 +1,135 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using System.Buffers.Binary;
+using System.IO.Compression;
+
+namespace Smoke;
+
+internal sealed class HostClient : IDisposable
+{
+    private readonly Process process;
+    private readonly Task<string> errors;
+    private int sequence;
+
+    internal HostClient(string host, string scratch, int port)
+    {
+        string sdk = typeof(HostClient).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(m => m.Key == "SdkHost").Value!;
+        var start = new ProcessStartInfo(sdk) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        start.Environment["PATH"] = Path.GetDirectoryName(sdk) + Path.PathSeparator + start.Environment["PATH"];
+        start.ArgumentList.Add(host);
+        start.Environment["BAROTRAUMA_GAME_DIR"] = scratch;
+        start.Environment["BAROTRAUMA_MCP_URL"] = $"http://127.0.0.1:{port}";
+        process = Process.Start(start)!;
+        errors = process.StandardError.ReadToEndAsync();
+    }
+
+    private async Task Send(object packet)
+    {
+        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(packet));
+        await process.StandardInput.FlushAsync();
+    }
+    private async Task<JsonElement> Rpc(string method, object p)
+    {
+        int id = ++sequence;
+        await Send(new { jsonrpc = "2.0", id, method, @params = p });
+        string? line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(135));
+        if (line == null) throw new Exception("Host exited: " + await errors);
+        var result = JsonSerializer.Deserialize<JsonElement>(line);
+        if (result.GetProperty("id").GetInt32() != id || result.GetProperty("jsonrpc").GetString() != "2.0" || !result.TryGetProperty("result", out var value))
+            throw new Exception(line);
+        return value;
+    }
+
+    internal async Task Handshake(string version)
+    {
+        var init = await Rpc("initialize", new { protocolVersion = version, capabilities = new { }, clientInfo = new { name = "smoke", version = "1" } });
+        Program.Check(init.GetProperty("protocolVersion").GetString() == version, "stdio handshake " + version);
+        await Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
+        await Rpc("ping", new { });
+    }
+
+    internal async Task CheckCatalog()
+    {
+        var list = await Rpc("tools/list", new { });
+        var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
+        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character plugin_unload plugin_load";
+        Program.Check(names.SequenceEqual(expected.Split(' ').Order()), "all 21 dev tool schemas advertised");
+    }
+
+    internal Task<JsonElement> Call(string name, object? args = null) => Rpc("tools/call", new { name, arguments = args ?? new { } });
+    internal async Task<JsonElement> Value(string name, object? args = null)
+    {
+        var result = await Call(name, args);
+        string text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+        if (result.GetProperty("isError").GetBoolean()) throw new Exception(name + ": " + text);
+        return JsonSerializer.Deserialize<JsonElement>(text);
+    }
+    internal async Task Fails(string name, object args, string reason)
+    {
+        var result = await Call(name, args);
+        Program.Check(result.GetProperty("isError").GetBoolean() &&
+            result.GetProperty("content")[0].GetProperty("text").GetString()!.Contains(reason, StringComparison.OrdinalIgnoreCase), name + " rejects " + reason + (result.GetProperty("isError").GetBoolean() ? "" : " (unexpected success)"));
+    }
+    internal async Task CheckPingDuringCapture()
+    {
+        int capture = ++sequence, ping = ++sequence;
+        await Send(new { jsonrpc = "2.0", id = capture, method = "tools/call", @params = new { name = "capture_screenshot" } });
+        await Send(new { jsonrpc = "2.0", id = ping, method = "ping" });
+        async Task<JsonElement> Next() => JsonSerializer.Deserialize<JsonElement>(
+            await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(8)) ?? throw new EndOfStreamException());
+        var first = await Next();
+        Program.Check(first.GetProperty("id").GetInt32() == ping && first.TryGetProperty("result", out _), "stdio ping responds while a game request is pending");
+        var other = await Next();
+        var result = other.GetProperty("result");
+        Program.Check(other.GetProperty("id").GetInt32() == capture && result.GetProperty("isError").GetBoolean() &&
+            result.GetProperty("content")[0].GetProperty("text").GetString()!.Contains("504"), "stalled draw expires after three seconds");
+    }
+
+    public void Dispose()
+    {
+        try { process.StandardInput.Close(); } catch (IOException) when (process.HasExited) { }
+        if (!process.WaitForExit(3000)) process.Kill(true);
+        process.Dispose();
+    }
+}
+
+internal static class PngCheck
+{
+    public static void Verify(JsonElement result, string path)
+    {
+        if (result.GetProperty("isError").GetBoolean()) throw new Exception(result.ToString());
+        var blocks = result.GetProperty("content");
+        var image = blocks[0];
+        Program.Check(image.GetProperty("type").ValueEquals("image") && image.GetProperty("mimeType").ValueEquals("image/png"), "MCP image/png block");
+        byte[] png = Convert.FromBase64String(image.GetProperty("data").GetString()!);
+        var meta = JsonSerializer.Deserialize<JsonElement>(blocks[1].GetProperty("text").GetString()!);
+        Program.Check(meta.GetProperty("width").GetInt32() == 2 && meta.GetProperty("height").GetInt32() == 1 &&
+            meta.GetProperty("path").GetString() == path && File.ReadAllBytes(path).SequenceEqual(png), "screenshot dimensions, path and saved bytes");
+        Program.Check(png.Take(8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }), "PNG signature");
+        int offset = 8;
+        using var data = new MemoryStream();
+        foreach (string name in new[] { "IHDR", "IDAT", "IEND" })
+        {
+            int n = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(offset));
+            if (System.Text.Encoding.ASCII.GetString(png, offset + 4, 4) != name) throw new InvalidDataException(name);
+            var body = png.AsSpan(offset + 8, n);
+            uint crc = uint.MaxValue;
+            foreach (byte b in png.AsSpan(offset + 4, n + 4))
+            {
+                crc ^= b;
+                for (int bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0);
+            }
+            Program.Check(BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(offset + 8 + n)) == ~crc, name + " CRC");
+            if (name == "IHDR") Program.Check(body.SequenceEqual(new byte[] { 0,0,0,2, 0,0,0,1, 8,6,0,0,0 }), "IHDR dimensions and RGBA8");
+            if (name == "IDAT") data.Write(body);
+            if (name == "IEND" && n != 0) throw new InvalidDataException("nonempty IEND");
+            offset += 12 + n;
+        }
+        data.Position = 0;
+        using var z = new ZLibStream(data, CompressionMode.Decompress);
+        using var actual = new MemoryStream();
+        z.CopyTo(actual);
+        Program.Check(offset == png.Length && actual.ToArray().SequenceEqual(new byte[] { 0, 255,0,0,255, 0,0,255,255 }), "ZLib scanline reproduces scaled test pixels, no trailing data");
+    }
+}
