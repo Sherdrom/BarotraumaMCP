@@ -180,9 +180,19 @@ internal static class Inspect
         return details;
     }
 
-    internal static object Snapshots(JsonElement a) => Catalog.EntityIds(a).Distinct()
-        .Select(Entity.FindEntityByID).Where(e => e is (Item or Character or Hull) && !e.Removed)
-        .Select(e =>
+    internal static object Snapshots(JsonElement a)
+    {
+        IEnumerable<Entity> entities = Catalog.EntityIds(a) is { } ids
+            ? ids.Distinct().Select(Entity.FindEntityByID).Where(e => e is Item or Character or Hull)
+            : a.Text("scope", "all") switch
+            {
+                "characters" => Character.CharacterList,
+                "items" => Item.ItemList,
+                "hulls" => Hull.HullList,
+                "all" => Item.ItemList.Cast<Entity>().Concat(Character.CharacterList).Concat(Hull.HullList),
+                _ => throw new ArgumentException("Invalid scope.")
+            };
+        return entities.Where(e => !e.Removed).Select(e =>
         {
             var snapshot = new Dictionary<string, object?> { ["id"] = e.ID, ["type"] = e.GetType().Name,
                 ["identifier"] = Identifier(e), ["position"] = XY(e.WorldPosition) };
@@ -223,6 +233,7 @@ internal static class Inspect
             }
             return snapshot;
         }).ToArray();
+    }
 
     private static string Name(Entity e) => e switch { Item i => i.Name, Character c => c.Name, Hull h => h.DisplayName?.Value ?? h.RoomName, _ => "" };
 

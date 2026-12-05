@@ -39,7 +39,8 @@ internal sealed class GameHost(bool server) : IDisposable
     internal static async Task<object> DiffEntities(GameHost server, GameHost client, JsonElement args)
     {
         var ids = Catalog.EntityIds(args);
-        var query = new { ids = ids.Distinct().ToArray() };
+        string scope = args.Text("scope", "all");
+        object query = ids == null ? new { scope } : new { ids = ids.Distinct().ToArray() };
         async Task<Dictionary<ushort, JsonElement>> Snapshot(GameHost host, string side)
         {
             try
@@ -59,9 +60,11 @@ internal sealed class GameHost(bool server) : IDisposable
             throw new IOException(string.Join(" / ", both.Exception.InnerExceptions.Select(e => e.Message)));
         }
         var tolerance = args.TryGetProperty("position_tolerance", out var t) ? t.GetDouble() : 5;
-        var results = ids.Select(id =>
+        var (serverRows, clientRows) = (s.Result, c.Result);
+        var comparedIds = ids ?? serverRows.Keys.Union(clientRows.Keys).ToArray();
+        var compared = comparedIds.Select(id =>
         {
-            bool onServer = s.Result.TryGetValue(id, out var left), onClient = c.Result.TryGetValue(id, out var right);
+            bool onServer = serverRows.TryGetValue(id, out var left), onClient = clientRows.TryGetValue(id, out var right);
             string? missingOn = onServer ? (onClient ? null : "client") : (onClient ? "server" : "both");
             double? positionDelta = null;
             var diffs = new List<object>();
@@ -76,8 +79,25 @@ internal sealed class GameHost(bool server) : IDisposable
                 CompareFields("", left, right, diffs);
             }
             return new { id, inSync = missingOn == null && diffs.Count == 0, missingOn, positionDelta, diffs };
-        }).ToArray();
-        return Json(new { inSync = results.All(r => r.inSync), results });
+        });
+        if (ids != null)
+        {
+            var results = compared.ToArray();
+            return Json(new { inSync = results.All(r => r.inSync), results });
+        }
+
+        var desyncs = compared.Where(r => !r.inSync).ToArray();
+        int limit = args.Int("limit", 20, 1, 100);
+        var worst = desyncs.OrderByDescending(r => r.missingOn != null).ThenByDescending(r => r.diffs.Count)
+            .ThenByDescending(r => r.positionDelta).ThenBy(r => r.id).Take(limit).Select(r =>
+            {
+                var row = serverRows.TryGetValue(r.id, out var left) ? left : clientRows[r.id];
+                return new { r.id, type = row.GetProperty("type"), identifier = row.GetProperty("identifier"),
+                    r.inSync, r.missingOn, r.positionDelta, r.diffs };
+            });
+        return Json(new { inSync = desyncs.Length == 0, scope,
+            scanned = new { server = serverRows.Count, client = clientRows.Count, union = comparedIds.Length },
+            desyncCount = desyncs.Length, truncated = desyncs.Length > limit, results = worst });
     }
 
     private static void CompareFields(string field, JsonElement a, JsonElement b, List<object> diffs)

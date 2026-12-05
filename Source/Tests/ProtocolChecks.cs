@@ -77,7 +77,7 @@ internal sealed class HostClient : IDisposable
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
         const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state set_hull_state cleanup_entities plugin_unload plugin_load";
         const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics interact_ui";
-        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity").Split(' ').Order()), "all 32 dev tool schemas advertised");
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity diagnose_unload network_metrics profile_runtime").Split(' ').Order()), "all 35 dev tool schemas advertised");
         Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
         {
             var schema = t.GetProperty("inputSchema");
@@ -93,6 +93,13 @@ internal sealed class HostClient : IDisposable
             return field.GetProperty("type").ValueEquals(type) && field.GetProperty("minimum").GetInt32() == min && field.GetProperty("maximum").GetInt32() == max;
         }
         var hull = Properties("set_hull_state");
+        var diagnose = Properties("diagnose_unload");
+        Program.Check(diagnose.GetProperty("mod").GetProperty("minLength").GetInt32() == 1 &&
+            diagnose.GetProperty("force_gc").GetProperty("type").ValueEquals("boolean") &&
+            diagnose.GetProperty("force_gc").GetProperty("default").GetBoolean(), "unload diagnosis filter and forced GC default");
+        await Fails("diagnose_unload", new { mod = " " }, "mod");
+        await Fails("diagnose_unload", new { force_gc = 1 }, "force_gc");
+        await Fails("diagnose_unload", new { unknown = true }, "Unknown argument");
         Program.Check(Range(hull, "hullId", "integer", 0, 65535) && Range(hull, "characterId", "integer", 0, 65535) &&
             Range(hull, "water_percent", "number", 0, 100) && Range(hull, "oxygen_percent", "number", 0, 100) &&
             Range(hull, "fire_size", "number", 10, 200) && Choices(hull, "fire", "ignite", "extinguish") &&
@@ -118,7 +125,38 @@ internal sealed class HostClient : IDisposable
         }
         await Fails("diff_entity", new { id = 1, target = "server" }, "target");
         await Fails("diff_entity", new { id = 1, ids = new[] { 1 } }, "combination");
-        await Fails("diff_entity", new { }, "combination");
+        var scan = Properties("diff_entity");
+        var network = Properties("network_metrics");
+        Program.Check(Choices(scan, "scope", "all", "characters", "items", "hulls") && scan.GetProperty("scope").GetProperty("default").ValueEquals("all") &&
+            Range(scan, "limit", "integer", 1, 100) && scan.GetProperty("limit").GetProperty("default").GetInt32() == 20 &&
+            Range(scan, "position_tolerance", "number", 0, 1000) && Choices(network, "action", "start", "read", "stop") &&
+            Range(network, "limit", "integer", 1, 50) && network.GetProperty("limit").GetProperty("default").GetInt32() == 20, "network sampling and map scan schemas");
+        foreach (var args in new object[] { new { id = 1, scope = "all" }, new { ids = new[] { 1 }, scope = "items" },
+            new { id = 1, limit = 1 }, new { ids = new[] { 1 }, limit = 1 } }) await Fails("diff_entity", args, "combination");
+        await Fails("diff_entity", new { scope = "character" }, "scope");
+        foreach (var limit in new[] { 0, 101 }) await Fails("diff_entity", new { limit }, "limit");
+        await Fails("diff_entity", new { position_tolerance = -1 }, "position_tolerance");
+        await Fails("network_metrics", new { }, "Missing action");
+        await Fails("network_metrics", new { action = "reset" }, "action");
+        await Fails("network_metrics", new { action = "read", reset = 1 }, "reset");
+        foreach (var limit in new[] { 0.0, 1.5, 51.0 }) await Fails("network_metrics", new { action = "read", limit }, "limit");
+        var profile = Properties("profile_runtime");
+        Program.Check(Choices(profile, "action", "start", "read", "stop") && Range(profile, "max_methods", "integer", 1, 64) &&
+            profile.GetProperty("max_methods").GetProperty("default").GetInt32() == 32 && profile.GetProperty("include_phases").GetProperty("default").GetBoolean() &&
+            Range(profile, "limit", "integer", 1, 50) && profile.GetProperty("limit").GetProperty("default").GetInt32() == 20, "runtime profiler schema and defaults");
+        await Fails("profile_runtime", new { }, "Missing action");
+        await Fails("profile_runtime", new { action = "pause" }, "action");
+        await Fails("profile_runtime", new { action = "start", owner = " " }, "owner");
+        await Fails("profile_runtime", new { action = "start", include_phases = 1 }, "include_phases");
+        await Fails("profile_runtime", new { action = "read", reset = "true" }, "reset");
+        foreach (string action in new[] { "read", "stop" })
+        {
+            await Fails("profile_runtime", new { action, owner = "fixture" }, "combination");
+            await Fails("profile_runtime", new { action, include_phases = false }, "combination");
+            await Fails("profile_runtime", new { action, max_methods = 1 }, "combination");
+        }
+        foreach (var max_methods in new[] { 0.0, 1.5, 65.0 }) await Fails("profile_runtime", new { action = "start", max_methods }, "max_methods");
+        foreach (var limit in new[] { 0.0, 1.5, 51.0 }) await Fails("profile_runtime", new { action = "read", limit }, "limit");
         await Fails("diff_entity", new { ids = Array.Empty<int>() }, "ids");
         await Fails("diff_entity", new { ids = new int[21] }, "ids");
         await Fails("diff_entity", new { id = 65536 }, "id");
@@ -219,17 +257,33 @@ internal sealed class HostClient : IDisposable
         using var server = Listen(out int sp);
         using var rpc = new HostClient(host, scratch, cp, sp);
         await rpc.Handshake("2025-11-25");
-        async Task<JsonElement> Compare(object args, object left, object right)
+        async Task<JsonElement> Compare(object args, object left, object right, string? scope = null)
         {
             var call = rpc.Value("diff_entity", args);
             // Neither endpoint gets a response until both requests have arrived.
             var pair = await Task.WhenAll(Next(server), Next(client));
-            foreach (var ctx in pair) Program.Check(ctx.Request.RawUrl == "/tools/diff_entity", "concurrent snapshot route");
-            await Task.WhenAll(Reply(pair[0], left), Reply(pair[1], right));
+            async Task ReplyPeer(HttpListenerContext ctx, object snapshots)
+            {
+                Program.Check(ctx.Request.RawUrl == "/tools/diff_entity", "concurrent snapshot route");
+                var query = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.InputStream);
+                if (scope != null)
+                {
+                    string? requested = query.GetProperty("scope").GetString();
+                    Program.Check(query.EnumerateObject().Count() == 1 && requested == scope, "scope reaches peer without result limit");
+                    if (requested != "all")
+                    {
+                        string type = requested switch { "characters" => "Character", "items" => "Item", "hulls" => "Hull", _ => throw new Exception("scope") };
+                        snapshots = JsonSerializer.SerializeToElement(snapshots).EnumerateArray().Where(r => r.GetProperty("type").ValueEquals(type)).ToArray();
+                    }
+                }
+                else Program.Check(query.EnumerateObject().Single().Name == "ids", "legacy snapshot request uses ids");
+                await Reply(ctx, snapshots);
+            }
+            await Task.WhenAll(ReplyPeer(pair[0], left), ReplyPeer(pair[1], right));
             return await call;
         }
         object Item(int id, float x = 0, float y = 0, float condition = 10, bool open = false) =>
-            new { id, position = new { x, y }, condition, components = new[] { new { type = "Door", open } } };
+            new { id, type = "Item", identifier = "door", position = new { x, y }, condition, components = new[] { new { type = "Door", open } } };
         var item = Item(1);
         var same = await Compare(new { id = 1 }, new[] { item }, new[] { item });
         Program.Check(same.GetProperty("inSync").GetBoolean() && same.GetProperty("results")[0].GetProperty("diffs").GetArrayLength() == 0,
@@ -251,6 +305,44 @@ internal sealed class HostClient : IDisposable
         Program.Check(rows.EnumerateArray().Skip(2).Select(r => r.GetProperty("missingOn").GetString()).SequenceEqual(["client", "server", "both"]) &&
             rows.EnumerateArray().Skip(2).All(r => !r.GetProperty("inSync").GetBoolean() && r.GetProperty("positionDelta").ValueKind == JsonValueKind.Null),
             "one-sided and two-sided missing snapshots");
+
+        Program.Check(report.EnumerateObject().Select(p => p.Name).SequenceEqual(["inSync", "results"]) &&
+            rows[0].EnumerateObject().Select(p => p.Name).SequenceEqual(["id", "inSync", "missingOn", "positionDelta", "diffs"]) &&
+            same.EnumerateObject().Select(p => p.Name).SequenceEqual(["inSync", "results"]), "legacy id and ids response shape");
+        var repeated = await Compare(new { ids = new[] { 2, 1, 2 } }, new[] { item }, new[] { item });
+        Program.Check(repeated.GetProperty("results").EnumerateArray().Select(r => r.GetProperty("id").GetInt32()).SequenceEqual([2, 1, 2]),
+            "legacy duplicate ids preserve caller order");
+        object[] left = [Item(12), Item(4), Item(9), Item(6), Item(7), Item(2), Item(8)];
+        object[] right = [Item(1), Item(4, 5), Item(9, 8), Item(6, 6, condition: 7), Item(7, 8), Item(2, 9), Item(8)];
+        async Task<JsonElement> Scan(int limit) => await Compare(new { scope = "items", limit }, left, right, "items");
+        var full = await Scan(100);
+        var found = full.GetProperty("results").EnumerateArray().ToArray();
+        Program.Check(!full.GetProperty("inSync").GetBoolean() && full.GetProperty("scope").ValueEquals("items") &&
+            full.GetProperty("scanned").GetProperty("union").GetInt32() == 8 && full.GetProperty("scanned").GetProperty("client").GetInt32() == 7 &&
+            full.GetProperty("scanned").GetProperty("server").GetInt32() == 7 && full.GetProperty("desyncCount").GetInt32() == 6 &&
+            !full.GetProperty("truncated").GetBoolean() && found.Select(r => r.GetProperty("id").GetInt32()).SequenceEqual([1, 12, 6, 2, 7, 9]),
+            "scan counts union, suppresses in-sync rows and sorts by missing side, field count, distance and ID");
+        Program.Check(found[0].GetProperty("missingOn").ValueEquals("server") && found[1].GetProperty("missingOn").ValueEquals("client") &&
+            found.All(r => r.GetProperty("type").ValueEquals("Item") && r.GetProperty("identifier").ValueEquals("door") && !r.GetProperty("inSync").GetBoolean()) &&
+            found[2].GetProperty("diffs").GetArrayLength() == 2 && found[2].GetProperty("positionDelta").GetDouble() == 6,
+            "one-sided identities and coordinate/property differences survive scan");
+        var character = new { id = 21, type = "Character", identifier = "human", position = new { x = 0, y = 0 } };
+        var hullRow = new { id = 22, type = "Hull", identifier = "hull", position = new { x = 0, y = 0 } };
+        var scoped = await Compare(new { scope = "characters" }, new object[] { character, item }, new[] { hullRow }, "characters");
+        Program.Check(scoped.GetProperty("scanned").GetProperty("union").GetInt32() == 1 && scoped.GetProperty("scanned").GetProperty("client").GetInt32() == 0 &&
+            scoped.GetProperty("results")[0].GetProperty("identifier").ValueEquals("human"), "character scope excludes one-sided items and hulls at both peers");
+        var cut = await Scan(1);
+        Program.Check(cut.GetProperty("truncated").GetBoolean() && cut.GetProperty("results").GetArrayLength() == 1 &&
+            cut.GetProperty("results")[0].GetProperty("id").GetInt32() == 1 && cut.GetProperty("desyncCount").GetInt32() == 6, "scan limit applies after ranking");
+        var over = Enumerable.Range(1, 21).Select(id => Item(id)).ToArray();
+        var defaults = await Compare(new { }, over, Array.Empty<object>(), "all");
+        Program.Check(defaults.GetProperty("results").GetArrayLength() == 20 && defaults.GetProperty("truncated").GetBoolean(), "empty arguments scan all with limit 20");
+        foreach (var scope in new[] { "characters", "hulls" })
+        {
+            var empty = await Compare(new { scope, position_tolerance = 0 }, Array.Empty<object>(), Array.Empty<object>(), scope);
+            Program.Check(empty.GetProperty("inSync").GetBoolean() && empty.GetProperty("desyncCount").GetInt32() == 0 &&
+                empty.GetProperty("results").GetArrayLength() == 0, "empty scoped peers are in sync");
+        }
 
         const string secret = "smoke-only-mp-secret";
         var connect = rpc.Value("multiplayer", new { action = "connect", endpoint = "localhost", password = secret, wait_connected_seconds = 3 });

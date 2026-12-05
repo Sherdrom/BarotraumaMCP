@@ -6,9 +6,10 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace BarotraumaMCP;
 
-internal sealed class ApiError(int status, string message) : Exception(message)
+internal sealed class ApiError(int status, string message, object? diagnostics = null) : Exception(message)
 {
     public int Status => status;
+    internal object? Diagnostics => diagnostics;
 }
 
 internal sealed record HttpReply(int Status, object? Body = null, string? Allow = null);
@@ -99,13 +100,14 @@ internal sealed class HttpBridge : IDisposable
         finally { await Task.WhenAll(handlers).ConfigureAwait(false); }
     }
 
-    internal async Task<object> Dispatch(string name, JsonElement body, CancellationToken stop = default)
+    internal async Task<object> Dispatch(string name, JsonElement body, CancellationToken stop = default, WeakReference? detached = null)
     {
 #if SERVER
         if (Catalog.ClientOnly(name)) throw new ApiError(409, name + " requires a graphical client.");
 #endif
         if (name != "health")
             Catalog.Validate(name, body);
+        if (name == "diagnose_unload" && detached == null && body.Flag("force_gc", true)) ModTools.Collect();
         var queue = name == "capture_screenshot" ? frames : pending;
         if (queue.Count >= 64) throw new ApiError(503, "Game request queue is full.");
         var result = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -137,7 +139,7 @@ internal sealed class HttpBridge : IDisposable
         void Complete(Exception? error)
         {
             if (error != null) { result.TrySetException(error); return; }
-            try { result.TrySetResult(execute(name, body)); }
+            try { result.TrySetResult(detached == null ? execute(name, body) : ModTools.Diagnose("", gcForced: false, detached)); }
             catch (Exception ex) { result.TrySetException(ex); }
         }
         try
@@ -152,10 +154,15 @@ internal sealed class HttpBridge : IDisposable
             // Finalizers may need another game update. Verify collection off the render thread.
             for (int i = 0; oldContext.IsAlive && i < 12; i++)
             {
-                GC.Collect();
+                ModTools.Collect();
                 await Task.Delay(40, stop).ConfigureAwait(false);
             }
-            if (oldContext.IsAlive) throw new ApiError(503, "Plugin detached but contextCollected=false. Check outstanding hooks or tasks.");
+            if (oldContext.IsAlive)
+            {
+                // Read mutable game registries on their owning thread, after the verification frame has returned.
+                var diagnostics = await Dispatch("diagnose_unload", body, stop, oldContext).ConfigureAwait(false);
+                if (oldContext.IsAlive) throw new ApiError(503, "Plugin detached but contextCollected=false.", diagnostics);
+            }
             return new { mod = body.Text("mod"), unloaded = true, contextCollected = true };
         }
         catch (OperationCanceledException) when (!stopping.IsCancellationRequested && !stop.IsCancellationRequested)
@@ -188,7 +195,8 @@ internal sealed class HttpBridge : IDisposable
                 }
                 catch (Exception ex) when (ex is ArgumentException or JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
                 { reply = new(400, new { error = ex.Message }); }
-                catch (ApiError ex) { reply = new(ex.Status, new { error = ex.Message }); }
+                catch (ApiError ex) { reply = new(ex.Status, ex.Diagnostics == null ? new { error = ex.Message }
+                    : new { error = ex.Message, contextCollected = false, diagnostics = ex.Diagnostics }); }
                 catch (OperationCanceledException) when (!stop.IsCancellationRequested) { reply = new(408); }
                 catch (Exception ex) when (!stop.IsCancellationRequested) { reply = new(500, new { error = ex.Message }); }
                 timeout.CancelAfter(3000);

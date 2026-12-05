@@ -12,6 +12,9 @@ public sealed class Plugin : IBarotraumaPlugin
     internal static Plugin? Active => active;
     internal readonly Simulation Time = new();
     internal readonly Telemetry Stats = new();
+    private ISimpleHookService? hooks;
+    private NetworkMetrics? network;
+    private RuntimeProfiler? profiler;
     internal readonly TestInput Input = new();
 #if CLIENT
     private static readonly System.Reflection.FieldInfo WaitForKeyHit = AccessTools.Field(typeof(GameMain), "waitForKeyHit");
@@ -39,7 +42,7 @@ public sealed class Plugin : IBarotraumaPlugin
         {
             active = this;
             logs.Start();
-            var hooks = PluginServiceProvider.GetService<ISimpleHookService>();
+            hooks = PluginServiceProvider.GetService<ISimpleHookService>();
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(Time.EndFixedStep);
             hooks.RegisterHook<PluginRoundEndedDelegate>(_ => EndSession());
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Control), [typeof(float), typeof(Camera)]),
@@ -133,6 +136,7 @@ public sealed class Plugin : IBarotraumaPlugin
         "diff_entity" => Inspect.Snapshots(a),
         "get_console_logs" => logs.Read(a),
         "list_mods" => ModTools.List(),
+        "diagnose_unload" => ModTools.Diagnose(a.Text("mod", ""), a.Flag("force_gc", true)),
         "plugin_unload" or "plugin_load" => ModTools.Change(name, a.Text("mod"), workspace, logs),
         "list_harmony_patches" => Inspect.Patches(a),
         "inspect_prefab" => Inspect.Prefabs(a),
@@ -146,6 +150,8 @@ public sealed class Plugin : IBarotraumaPlugin
         "pause_game" => Time.Pause(a),
         "step_frames" => Time.Step(a),
         "get_perf_stats" => Stats.Perf(),
+        "network_metrics" => (network ??= new(hooks!)).Command(a, harmony!),
+        "profile_runtime" => (profiler ??= new(Stats, harmony!.Id)).Command(a),
         "combat_metrics" => Stats.Command(a, harmony!),
         "set_hull_state" or "set_character_state" or "cleanup_entities" or "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
             => Sandbox.Execute(name, a, logs),
@@ -176,6 +182,8 @@ public sealed class Plugin : IBarotraumaPlugin
         Time.Clear();
         Input.Stop();
         Stats.Stop();
+        profiler?.Stop();
+        network?.Stop();
     }
 
     public void Dispose()

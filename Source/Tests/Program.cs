@@ -228,8 +228,12 @@ internal static class Program
         File.WriteAllText(Path.Combine(dir, "Dummy.cs"), """
             using Barotrauma.Plugins;
             using System.IO;
+            public interface IDummyMarker { }
             public class Dummy : IBarotraumaPlugin
             {
+                public static void Retained() { }
+                public static void Timeout(object state) { }
+                public static void Exiting(object sender, System.EventArgs args) { }
                 public void Init()
                 {
                     PluginServiceProvider.GetService<ISimpleHookService>().RegisterHook<Barotrauma.PluginOnPostUpdateDelegate>(Tick);
@@ -359,6 +363,7 @@ internal static class Program
                 field.SetValue(bridge, execute);
             }
             PhaseTwo.Run(asm, rpc, Pump, tick, full);
+            if (!full) ProfileChecks.Run(rpc, Pump, endDraw);
             return weak;
         }
         finally
@@ -513,6 +518,7 @@ internal static class Program
         var details = JsonSerializer.Deserialize<JsonElement>(failed.GetProperty("content")[0].GetProperty("text").GetString()!);
         Check(failed.GetProperty("isError").GetBoolean() && details.GetProperty("build").GetProperty("exitCode").GetInt32() != 0 &&
             details.GetProperty("restored").GetProperty("loaded").GetBoolean(), "failed rebuild reports compiler error and restores prior working DLL");
+        await UnloadChecks.Run(rpc);
         File.WriteAllText(src, working.Replace("File.WriteAllText(\"dummy-state\", \"ready-v2\");",
             "if (File.Exists(\"dummy-state\")) throw new System.Exception(\"fixture load failure\");"));
         await rpc.Fails("reload_mod", new { mod = "Dummy" }, "Confirm the updated plugin");

@@ -23,13 +23,76 @@ internal static class ModTools
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static object List() => new
     {
         packages = ContentPackageManager.EnabledPackages.All.Select((p, order) => new
             { order, name = p.Name, path = p.Path, core = p is CorePackage }).ToArray(),
         plugins = Loaded().Select(p => new { package = p.File.ContentPackage.Name, path = Path.GetFullPath(p.File.ContentPackage.Dir),
-            assembly = p.Assembly.GetName().Name, unloadable = p.Assembly != typeof(Plugin).Assembly && p.Assembly.IsCollectible }).ToArray()
+            assembly = p.Assembly.GetName().Name, unloadable = p.Assembly != typeof(Plugin).Assembly && p.Assembly.IsCollectible }).ToArray(),
+        unloadingContexts = Contexts("", diagnose: false).Select(c => new { c.name, c.assemblies, c.trackedByLoader }).ToArray()
     };
+
+    internal static void Collect()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static object Diagnose(string mod, bool gcForced, WeakReference? detached = null) =>
+        new { pid = Environment.ProcessId, gcForced, contexts = Contexts(mod, diagnose: true, detached) };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static UnloadDiagnostics.Context[] Contexts(string mod, bool diagnose, WeakReference? detached = null)
+    {
+        var results = new List<UnloadDiagnostics.Context>();
+        var only = detached?.Target as AssemblyLoadContext;
+        if (detached != null && only == null) return [];
+        var seen = new HashSet<AssemblyLoadContext>(ReferenceEqualityComparer.Instance);
+        var budget = new UnloadDiagnostics.Budget();
+        foreach (var (file, assembly) in Loaded())
+        {
+            var context = AssemblyLoadContext.GetLoadContext(assembly);
+            if (context != null) Visit(context, file, loaded: true, tracked: true);
+        }
+        // Unload() removes the ALC from All immediately. The native verifier keeps a resurrection-tracking weak handle.
+        var loader = Registry.DeclaringType!;
+        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
+        if (loader.GetField("unloadedPlugins", fields)?.GetValue(null) is IEnumerable rows)
+            foreach (var row in rows)
+            {
+                var type = row.GetType();
+                if (type.GetField("PluginLoadContext")?.GetValue(row) is WeakReference<PluginLoadContext> weak &&
+                    weak.TryGetTarget(out var context))
+                    Visit(context, type.GetField("PluginInfoFile")?.GetValue(row) as PluginInfoFile, loaded: false, tracked: true);
+            }
+        foreach (var context in AssemblyLoadContext.All)
+        {
+            if (!context.IsCollectible || seen.Contains(context)) continue;
+            var file = context is PluginLoadContext ? typeof(PluginLoadContext).GetField("pluginInfoFile",
+                BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(context) as PluginInfoFile : null;
+            Visit(context, file, loaded: false, tracked: false);
+        }
+        if (only != null && !seen.Contains(only)) Visit(only, null, loaded: false, tracked: false);
+        return results.ToArray();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void Visit(AssemblyLoadContext context, PluginInfoFile? file, bool loaded, bool tracked)
+        {
+            if (only != null && context != only || !seen.Add(context) || !context.IsCollectible || loaded && mod.Length == 0) return;
+            string[] assemblies = context.Assemblies.Select(a => a.GetName().Name!).Order(StringComparer.Ordinal).ToArray();
+            string name = context.Name ?? file?.ContentPackage.Name ?? assemblies.FirstOrDefault() ?? "(unnamed)";
+            bool Matches(string? value) => string.Equals(mod, value, StringComparison.OrdinalIgnoreCase);
+            if (mod.Length != 0 && !Matches(name) && !Matches(file?.ContentPackage.Name) &&
+                !(file != null && Matches(Path.GetFileName(Path.TrimEndingDirectorySeparator(file.ContentPackage.Dir)))) &&
+                !assemblies.Any(Matches)) return;
+            var report = new UnloadDiagnostics.Context(name, loaded ? "loaded" : "unloading", true, tracked, assemblies);
+            if (diagnose) UnloadDiagnostics.Scan(context, report, budget);
+            results.Add(report);
+        }
+    }
 
     internal static object Change(string action, string mod, string workspace, ConsoleLog logs)
     {
