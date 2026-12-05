@@ -148,7 +148,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 除离线工具 `build_mod` 外，其余 29 个工具均支持可选参数 `target: "client" | "server"`（默认 `"client"`）：
 
 - `target: "client"`：操作本地图形客户端（端口 `27095`），支持全部 30 个工具。
-- `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 5 个工具（`capture_screenshot`、`inspect_ui`、`click_ui`、`set_ui_text`、`control_character`）会直接返回 `409`。
+- `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 4 个工具（`capture_screenshot`、`inspect_ui`、`click_ui`、`set_ui_text`）会直接返回 `409`。
 - `spawn_item` 保留了原有的 `target: "player_hand" | "player_inventory" | "world"` 兼容写法；当需要用 `target` 指定 `"client" | "server"` 路由时，使用 `placement` 或 `containerEntityId` 指定物品落点。
 
 ---
@@ -197,7 +197,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | --- | --- |
 | `pause_game` | `paused: true` 冻结世界更新（检查、渲染、截屏继续运行），`false` 恢复 |
 | `step_frames` | 暂停状态下精确推进 `1–60` 个原生 60 Hz 固定步，返回步数与最新 `roundTime` |
-| `control_character` | *(仅客户端)* 非聚焦接管角色：`aim`（世界坐标或跟踪 `targetEntityId`）、`shoot`（按 `duration_ms` 16–5000 或精确 `shots` 弹丸数停火）、`reload`、`select_slot`（0–9 快捷栏、10 右手、11 左手）、`clear` |
+| `control_character` | 接管角色瞄准与射击：`aim`（世界坐标或跟踪 `targetEntityId`）、`shoot`（按 `duration_ms` 16–5000 或精确 `shots` 弹丸数停火）、`reload`、`select_slot`（0–9 快捷栏、10 右手、11 左手）、`clear`；支持单机、联机客户端（本机玩家，自动同步输入包至服务端）以及专服（传 `characterId`） |
 | `get_perf_stats` | 读取最近/最长 Update 耗时、物品/角色/舱室数、托管内存及各代 GC 计数（客户端额外返回 FPS 与粒子数） |
 | `combat_metrics` | `start` / `read` / `stop`（可选 `reset: true`）采样发射弹丸数、角色与结构命中伤害、最近 50 条事件与伤病增量、窗口 FPS、最长 Update 及 GC 增量 |
 

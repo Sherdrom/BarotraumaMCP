@@ -21,18 +21,22 @@ internal sealed class TestInput
     internal bool Active => actor != null;
     internal void Check()
     {
-        if (actor != null && (Environment.TickCount64 >= expires || !Simulation.InWorld || session != GameMain.GameSession ||
+        if (actor != null && (Environment.TickCount64 >= expires || !Simulation.InRoundScreen || session != GameMain.GameSession ||
             actor.Removed || actor.IsDead || !actor.AllowInput || target?.Removed == true)) Clear();
         if (shotsLeft == 0) StopCounting();
     }
 
     internal object Command(JsonElement a, Harmony harmony)
     {
-        Simulation.RequireWorld();
+        Simulation.RequireRoundScreen();
         string action = a.Text("action");
         if (action == "clear") { Clear(); return new { cleared = true }; }
         var c = a.TryGetProperty("characterId", out _) ? Entity.FindEntityByID((ushort)a.Int("characterId", 0, 0, 65535)) as Character : Character.Controlled;
         if (c == null || c.Removed || c.IsDead || !c.AllowInput) throw new ApiError(409, "No able test character.");
+#if CLIENT
+        if (!GameMain.IsSingleplayer && c != Character.Controlled)
+            throw new ApiError(409, "Multiplayer clients can only control their own character.");
+#endif
         if (action == "select_slot")
         {
             var inventory = c.Inventory ?? throw new ApiError(409, "Character has no inventory.");
@@ -41,7 +45,9 @@ internal sealed class TestInput
             {
                 10 => inventory.FindLimbSlot(InvSlotType.RightHand),
                 11 => inventory.FindLimbSlot(InvSlotType.LeftHand),
+#if CLIENT
                 _ when inventory.visualSlots != null => Array.FindIndex(inventory.visualSlots, s => s?.InventoryKeyIndex == slot),
+#endif
                 _ => Enumerable.Range(0, inventory.Capacity).Where(i => inventory.SlotTypes[i] == InvSlotType.Any).Skip(slot).DefaultIfEmpty(-1).First()
             };
             if (index < 0 || inventory.GetItemAt(index) is not { } item)
@@ -95,6 +101,9 @@ internal sealed class TestInput
             aim = point ?? (follow == null ? c.CursorWorldPosition : null);
         }
         actor = c;
+#if SERVER
+        c.Enabled = true;
+#endif
         if (c != Character.Controlled && c.AIController is { Enabled: true } ai)
         {
             suspendedAi = ai;
@@ -106,6 +115,14 @@ internal sealed class TestInput
         expires = Environment.TickCount64 + duration;
         return new { characterId = c.ID, action, duration_ms = duration, shots };
     }
+
+#if SERVER
+    // Headless servers with no connected players disable non-bot characters by distance in Character.UpdateAll.
+    internal static void KeepActorEnabled(Character __instance, ref bool value)
+    {
+        if (!value && Plugin.Active?.Input.actor == __instance) value = true;
+    }
+#endif
 
     internal static void BeforeControl(Character __instance)
     {

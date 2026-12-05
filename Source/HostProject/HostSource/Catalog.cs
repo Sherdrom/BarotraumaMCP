@@ -22,7 +22,7 @@ internal static class Catalog
         new { type = "object", properties, required, additionalProperties = false, oneOf,
             allOf = conflicts.Select(keys => new { not = new { required = keys } }).ToArray() };
 
-    internal static bool ClientOnly(string name) => name is "capture_screenshot" or "inspect_ui" or "click_ui" or "set_ui_text" or "control_character";
+    internal static bool ClientOnly(string name) => name is "capture_screenshot" or "inspect_ui" or "click_ui" or "set_ui_text";
 
     internal static bool ServerTarget(JsonElement args) => args.TryGetProperty("target", out var value) && value.ValueEquals("server");
 
@@ -68,7 +68,7 @@ internal static class Catalog
              Schema(new { query = Text, text = AnyText, submit = Bool }, "query", "text")], ["nodeId", "query"])),
         Tool("pause_game", "Freeze or resume world updates and keep the selected plugin responsive.", new { paused = Bool }, "paused"),
         Tool("step_frames", "Advance 1..60 fixed world updates while test-paused. Waits for completion.", new { frames = Int(1, 60) }),
-        Describe("control_character", "Aim or shoot at world coordinates or an entity, reload, equip quick slot 0..9 or hand 10 (right)/11 (left), or release input.", Forms(
+        Describe("control_character", "Aim or shoot at world coordinates or an entity, reload, equip quick slot 0..9 or hand 10 (right)/11 (left), or release input. Server requires characterId; multiplayer client controls its own character.", Forms(
             new { action = Choice("aim", "shoot", "reload", "select_slot", "clear"), characterId = Id, aim = Point, targetEntityId = Id,
                 duration_ms = Duration, shots = Shots, slot = Slot }, ["action"],
             [Schema(new { action = Choice("aim"), characterId = Id, aim = Point, duration_ms = Duration }, "action", "aim"),

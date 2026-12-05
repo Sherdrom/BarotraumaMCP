@@ -192,7 +192,7 @@ internal static class DedicatedChecks
             await rpc.Fails("inspect_ui", server, "409");
             await rpc.Fails("click_ui", new { target = "server", nodeId = 1 }, "409");
             await rpc.Fails("set_ui_text", new { target = "server", nodeId = 1, text = "127.0.0.1" }, "409");
-            await rpc.Fails("control_character", new { target = "server", action = "clear" }, "409");
+            await rpc.Fails("control_character", new { target = "server", action = "clear" }, "running server round");
             using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await http.PostAsync($"http://127.0.0.1:{port}/tools/capture_screenshot", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
             Program.Check(response.StatusCode == HttpStatusCode.Conflict, "dedicated native HTTP rejects screenshot without waiting for a frame");
@@ -275,12 +275,23 @@ internal static class DedicatedChecks
             Math.Abs(state.GetProperty("position").GetProperty("x").GetSingle() - destination.GetProperty("x").GetSingle()) < 2, "dedicated native affliction and teleport between hulls");
         state = await rpc.Value("set_character_state", new { target = "server", characterId, heal_all = true });
         Program.Check(!state.GetProperty("afflictions").ToString().Contains("burn"), "dedicated heal cleared burn");
-        await rpc.Value("combat_metrics", new { target = "server", action = "start" });
+        var gun = await rpc.Value("spawn_item", new { target = "server", identifier = "revolver", characterId, placement = "player_hand" });
+        int gunId = gun.GetProperty("id").GetInt32();
+        var ammo = await rpc.Value("spawn_item", new { target = "server", identifier = "revolverround", characterId });
+        int ammoId = ammo.GetProperty("id").GetInt32();
+        var reloaded = await rpc.Value("control_character", new { target = "server", characterId, action = "reload" });
+        Program.Check(reloaded.GetProperty("weapon").GetInt32() == gunId && reloaded.GetProperty("loaded").GetInt32() == ammoId,
+            "server control_character reloads held weapon for characterId");
+        await rpc.Value("combat_metrics", new { target = "server", action = "start", reset = true });
+        await rpc.Value("control_character", new { target = "server", characterId, action = "shoot", targetEntityId = buddyId, shots = 1 });
         var step = await rpc.Value("step_frames", new { target = "server", frames = 3 });
         Program.Check(step.GetProperty("frames").GetInt32() == 3 && Math.Abs(step.GetProperty("roundTime").GetDouble() - paused.GetProperty("roundTime").GetDouble() - 3 / 60.0) < 0.002, "dedicated pause and three fixed world updates");
-        await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
+        await rpc.Value("step_frames", new { target = "server", frames = 40 });
+        var metrics = await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
+        Program.Check(metrics.GetProperty("shotsFired").GetInt32() >= 1, "server control_character aimed and fired a projectile");
+        await rpc.Value("control_character", new { target = "server", action = "clear" });
         await rpc.Value("run_console_command", new { target = "server", command = "smokedamage " + characterId });
-        var cleanup = await rpc.Value("cleanup_entities", new { target = "server", ids = new[] { boxId, handItemId, invItemId, floorItemId, buddyId }, remove_dead = true, repair_submarine = true });
+        var cleanup = await rpc.Value("cleanup_entities", new { target = "server", ids = new[] { boxId, handItemId, invItemId, floorItemId, buddyId, gunId, ammoId }, remove_dead = true, repair_submarine = true });
         Program.Check(cleanup.GetProperty("queuedIds").EnumerateArray().Any(id => id.GetInt32() == characterId) &&
             cleanup.GetProperty("repairedSections").GetInt32() > 0 && cleanup.GetProperty("repairedDevices").GetInt32() > 0 &&
             cleanup.GetProperty("drainedHulls").GetInt32() > 0, "dedicated cleanup found corpse, repaired broken wall and equipment, drained water");

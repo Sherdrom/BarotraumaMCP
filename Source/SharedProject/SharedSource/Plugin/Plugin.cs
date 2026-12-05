@@ -12,8 +12,8 @@ public sealed class Plugin : IBarotraumaPlugin
     internal static Plugin? Active => active;
     internal readonly Simulation Time = new();
     internal readonly Telemetry Stats = new();
-#if CLIENT
     internal readonly TestInput Input = new();
+#if CLIENT
     private readonly UiTools ui = new();
     internal bool Driving => Time.Paused || Input.Active && Simulation.InWorld;
 #endif
@@ -41,6 +41,10 @@ public sealed class Plugin : IBarotraumaPlugin
             var hooks = PluginServiceProvider.GetService<ISimpleHookService>();
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(Time.EndFixedStep);
             hooks.RegisterHook<PluginRoundEndedDelegate>(_ => EndSession());
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Control), [typeof(float), typeof(Camera)]),
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyDown), [typeof(InputType)]),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyDown)));
 #if SERVER
             hooks.RegisterHook<PluginOnPreUpdateDelegate>(_ => BeforeUpdate());
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(_ => Stats.EndUpdate());
@@ -48,6 +52,8 @@ public sealed class Plugin : IBarotraumaPlugin
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(OnServerConsoleUpdate)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameScreen), nameof(GameScreen.Update)),
                 prefix: new HarmonyMethod(typeof(Simulation), nameof(Simulation.BeforeWorldUpdate)));
+            harmony.Patch(AccessTools.PropertySetter(typeof(Character), nameof(Character.Enabled)),
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeepActorEnabled)));
 #else
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Draw", [typeof(GameTime)]),
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(OnDraw)));
@@ -55,10 +61,9 @@ public sealed class Plugin : IBarotraumaPlugin
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Update", [typeof(GameTime)]),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeUpdate)), postfix: new HarmonyMethod(typeof(Plugin), nameof(OnUpdate)),
                 transpiler: new HarmonyMethod(typeof(Simulation), nameof(Simulation.UpdateLoop)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Control), [typeof(float), typeof(Camera)]),
+            // Client UpdateNetInput runs before Character.Control; override CursorPosition first so MP input packets carry the aimed angle.
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), "UpdateNetInput"),
                 prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyDown), [typeof(InputType)]),
-                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyDown)));
 #endif
             bridge.Start(port);
         }
@@ -80,9 +85,7 @@ public sealed class Plugin : IBarotraumaPlugin
         plugin.Stats.EndUpdate();
 #endif
         plugin.Time.Check();
-#if CLIENT
         plugin.Input.Check();
-#endif
         plugin.Stats.Check();
         plugin.bridge?.Update();
     }
@@ -105,8 +108,8 @@ public sealed class Plugin : IBarotraumaPlugin
         "list_harmony_patches" => Inspect.Patches(a),
         "inspect_prefab" => Inspect.Prefabs(a),
         "inspect_entity" => Inspect.Entities(a),
-#if CLIENT
         "control_character" => Input.Command(a, harmony!),
+#if CLIENT
         "capture_screenshot" => Screenshot.Capture(a, workspace),
         "inspect_ui" => ui.Inspect(a),
         "click_ui" => ui.Click(a),
@@ -124,9 +127,7 @@ public sealed class Plugin : IBarotraumaPlugin
     private void EndSession()
     {
         Time.Clear();
-#if CLIENT
         Input.Stop();
-#endif
         Stats.Stop();
     }
 

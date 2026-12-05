@@ -40,7 +40,7 @@ internal static class PhaseTwo
 
         Fails("pause_game", new { paused = true }, "single-player");
         Fails("step_frames", new { }, "single-player");
-        Fails("control_character", new { action = "shoot" }, "single-player");
+        Fails("control_character", new { action = "shoot" }, "running round");
         Fails("combat_metrics", new { action = "start" }, "running round");
         var perf = Call("get_perf_stats");
         Program.Check(perf.GetProperty("lastUpdateMs").GetDouble() > 0 && perf.GetProperty("maxUpdateMs").GetDouble() >= perf.GetProperty("lastUpdateMs").GetDouble()
@@ -59,12 +59,40 @@ internal static class PhaseTwo
         GameMain.GameSession = session;
         var screen = Bare<CounterScreen>();
         Select(screen);
+        Character MakeActor()
+        {
+            var c = Bare<Character>();
+            var h = Bare<CharacterHealth>();
+            AccessTools.Field(typeof(CharacterHealth), "Character").SetValue(h, c);
+            AccessTools.Field(typeof(CharacterHealth), "vitality").SetValue(h, 100f);
+            AccessTools.Field(typeof(CharacterHealth), "stunAffliction").SetValue(h, Bare<Affliction>());
+            typeof(Character).GetProperty("CharacterHealth")!.SetValue(c, h);
+            AccessTools.Field(typeof(Character), "keys").SetValue(c, Enum.GetValues<InputType>().Select(i => new Key(i)).ToArray());
+            return c;
+        }
+        var actor = MakeActor();
+        var health = actor.CharacterHealth;
+        AccessTools.Field(typeof(Character), "controlled").SetValue(null, actor);
+        const ushort otherActorId = 60501;
+        var allEntities = (Dictionary<ushort, Entity>)AccessTools.Field(typeof(Entity), "dictionary").GetValue(null)!;
+        var otherActor = MakeActor();
+        allEntities.Add(otherActorId, otherActor);
         GameMain.Client = Bare<Barotrauma.Networking.GameClient>();
         try
         {
             Fails("pause_game", new { paused = true }, "single-player");
-            Fails("control_character", new { action = "aim", targetEntityId = 2 }, "single-player");
             Fails("cleanup_entities", new { remove_dead = true }, "single-player");
+            Fails("control_character", new { action = "shoot", characterId = otherActorId }, "own character");
+            var netInput = AccessTools.DeclaredMethod(typeof(Character), "UpdateNetInput");
+            Program.Check(Harmony.GetPatchInfo(netInput)?.Prefixes.Any(p => p.PatchMethod.Name == "BeforeControl") == true,
+                "UpdateNetInput patched to override cursor before MP packet packing");
+            Call("control_character", new { action = "shoot", aim = new { x = 40, y = -20 }, duration_ms = 1000 });
+            AccessTools.Method(plugin.GetType("BarotraumaMCP.TestInput"), "BeforeControl").Invoke(null, [actor]);
+            tick();
+            Program.Check(actor.IsKeyDown(InputType.Aim) && actor.IsKeyDown(InputType.Shoot) && actor.CursorWorldPosition == new Vector2(40, -20),
+                "control_character aims and shoots own character on multiplayer client");
+            Call("control_character", new { action = "clear" });
+            Program.Check(!actor.IsKeyDown(InputType.Aim) && !actor.IsKeyDown(InputType.Shoot), "control_character clears on multiplayer client");
             Program.Check(Call("combat_metrics", new { action = "start" }).GetProperty("active").GetBoolean(), "combat_metrics runs on multiplayer client");
             tick();
             Program.Check(Call("combat_metrics", new { action = "read" }).GetProperty("active").GetBoolean(), "combat_metrics stays active on multiplayer client");
@@ -75,15 +103,7 @@ internal static class PhaseTwo
             string mpConsoleText = mpConsole.Result.GetProperty("content")[0].GetProperty("text").GetString()!;
             Program.Check(!mpConsoleText.Contains("single-player", StringComparison.OrdinalIgnoreCase), "run_console_command bypasses single-player gate on multiplayer client");
         }
-        finally { GameMain.Client = null; }
-        var actor = Bare<Character>();
-        var health = Bare<CharacterHealth>();
-        AccessTools.Field(typeof(CharacterHealth), "Character").SetValue(health, actor);
-        AccessTools.Field(typeof(CharacterHealth), "vitality").SetValue(health, 100f);
-        AccessTools.Field(typeof(CharacterHealth), "stunAffliction").SetValue(health, Bare<Affliction>());
-        typeof(Character).GetProperty("CharacterHealth")!.SetValue(actor, health);
-        AccessTools.Field(typeof(Character), "keys").SetValue(actor, Enum.GetValues<InputType>().Select(i => new Key(i)).ToArray());
-        AccessTools.Field(typeof(Character), "controlled").SetValue(null, actor);
+        finally { GameMain.Client = null; allEntities.Remove(otherActorId); }
         Fails("step_frames", new { }, "Pause the game");
         Fails("control_character", new { action = "shoot", characterId = 60000 }, "No able");
         Fails("control_character", new { action = "reload" }, "inventory");
