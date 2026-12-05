@@ -1,0 +1,275 @@
+extern alias server;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using System.Text.Json;
+using System.Xml.Linq;
+using BarotraumaMCP;
+using HarmonyLib;
+using Native = server::Barotrauma;
+
+namespace Smoke;
+
+internal static class DedicatedChecks
+{
+    private static int Port()
+    {
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        return ((IPEndPoint)socket.LocalEndpoint).Port;
+    }
+
+    internal static async Task Run(string root, string scratch, string game)
+    {
+        string host = Path.Combine(root, "MCPHost/BarotraumaMCPHost.dll");
+        var env = Environment.GetEnvironmentVariable("BAROTRAUMA_GAME_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("BAROTRAUMA_GAME_DIR", scratch);
+            foreach (string platform in new[] { "Windows", "Linux", "Mac" })
+                foreach (bool server in new[] { false, true })
+                {
+                    var local = new LocalGame(server, platform);
+                    string side = server ? "Server" : "Client";
+                    string mod = Path.Combine(scratch, "LocalMods/BarotraumaMCP");
+                    Program.Check(local.BinaryName == (server ? "DedicatedServer" : "Barotrauma") + (platform == "Windows" ? ".exe" : "") &&
+                        local.PluginPath(mod, side) == Path.Combine(mod, "bin", platform, side, "BarotraumaMCP" + side + ".dll"), platform + " " + side + " binary paths");
+                    // Supply an isolated package with just one platform to exercise missing/approval diagnostics.
+                    string dir = Directory.CreateDirectory(Path.Combine(scratch, "diagnosis-" + platform)).FullName;
+                    Environment.SetEnvironmentVariable("BAROTRAUMA_GAME_DIR", dir);
+                    File.Copy(Path.Combine(scratch, "config_player.xml"), Path.Combine(dir, "config_player.xml"), true);
+                    string dll = local.PluginPath(Path.Combine(dir, "LocalMods/BarotraumaMCP"), side);
+                    Program.Check(local.DiagnoseOffline(true, new IOException()).Status == "Missing", platform + " " + side + " missing binary");
+                    Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+                    File.WriteAllText(dll, "fixture");
+                    Program.Check(local.DiagnoseOffline(true, new IOException()).Status == (server ? "Enabled" : "New"), platform + " " + side + " approval diagnostics");
+                }
+        }
+        finally { Environment.SetEnvironmentVariable("BAROTRAUMA_GAME_DIR", env); }
+
+        int port = Port();
+        Environment.SetEnvironmentVariable("BAROTRAUMA_MCP_SERVER_PORT", port.ToString());
+        using (var rpc = new HostClient(host, scratch, Port(), port))
+        {
+            await rpc.Handshake("2025-11-25");
+            var path = Path.Combine(scratch, "LocalMods/BarotraumaMCP/filelist.xml");
+            var package = new Native.RegularPackage(XDocument.Load(path), path);
+            var file = package.Files.OfType<Native.PluginInfoFile>().Single();
+            for (int cycle = 1; cycle <= 2; cycle++)
+            {
+                var weak = NativeCycle(file, rpc);
+                for (int i = 0; weak.IsAlive && i < 60; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    Thread.Sleep(30);
+                }
+                Program.Check(!weak.IsAlive, $"cycle {cycle}: server PluginLoadContext collected");
+            }
+        }
+        await LiveServer(root, scratch, game, host);
+    }
+
+    private static void OtherPrefix() { }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference NativeCycle(Native.PluginInfoFile file, HostClient rpc)
+    {
+        var method = AccessTools.DeclaredMethod(typeof(Native.GameScreen), "Update");
+        var other = new Harmony("smoke.other");
+        other.Patch(method, prefix: new HarmonyMethod(typeof(DedicatedChecks), nameof(OtherPrefix)) { priority = 123, before = ["smoke.order"] });
+        file.LoadFile();
+        try
+        {
+            file.FinalizeLoad();
+            var context = AssemblyLoadContext.All.Single(c => c.Assemblies.Any(a => a.GetName().Name == "BarotraumaMCPServer"));
+            var tick = AccessTools.DeclaredMethod(typeof(Native.GameMain).Assembly.GetType("Barotrauma.DebugConsole"), "Update").CreateDelegate<Action>();
+            var task = rpc.Value("list_harmony_patches", new { target = "server", conflicts_only = true, query = "smoke.other" });
+            while (!task.IsCompleted) { tick(); Thread.Sleep(3); }
+            var methods = task.GetAwaiter().GetResult();
+            Program.Check(context is server::Barotrauma.Plugins.PluginLoadContext && context.IsCollectible &&
+                methods.GetArrayLength() == 1 && methods[0].GetProperty("patches").EnumerateArray().Any(p =>
+                    p.GetProperty("kind").ValueEquals("prefix") && p.GetProperty("priority").GetInt32() == 123 &&
+                    p.GetProperty("before")[0].ValueEquals("smoke.order") && p.GetProperty("after").GetArrayLength() == 0),
+                "server native loader, server route and two-owner Harmony conflict details");
+            return new WeakReference(context, true);
+        }
+        finally { file.UnloadFile(); other.UnpatchSelf(); }
+    }
+
+    private static void CopyTree(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var f in new DirectoryInfo(from).EnumerateFileSystemInfos())
+        {
+            if (f.LinkTarget != null) throw new IOException("Unexpected linked game resource: " + f.FullName);
+            string dest = Path.Combine(to, f.Name);
+            if (f is DirectoryInfo) CopyTree(f.FullName, dest);
+            else File.Copy(f.FullName, dest);
+        }
+    }
+
+    internal static async Task LiveServer(string root, string scratch, string game, string host)
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(scratch, "dedicated")).FullName;
+        var local = new LocalGame(true);
+        foreach (string file in Directory.EnumerateFiles(game))
+            if (Path.GetFileName(file) == local.BinaryName || Path.GetExtension(file) is ".dll" or ".so" or ".dylib" ||
+                Path.GetFileName(file).StartsWith("DedicatedServer.") && file.EndsWith(".json"))
+                File.Copy(file, Path.Combine(dir, Path.GetFileName(file)));
+        foreach (string folder in new[] { "Content", "Submarines" }) CopyTree(Path.Combine(game, folder), Path.Combine(dir, folder));
+        string data = Directory.CreateDirectory(Path.Combine(dir, "Data")).FullName;
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(game, "Data")))
+            if (!Path.GetFileName(file).Equals("approvedassemblies.xml", StringComparison.OrdinalIgnoreCase)) File.Copy(file, Path.Combine(data, Path.GetFileName(file)));
+        string mod = Directory.CreateDirectory(Path.Combine(dir, "LocalMods/BarotraumaMCP")).FullName;
+        foreach (string file in new[] { "filelist.xml", "PluginInfo.xml" }) File.Copy(Path.Combine(root, file), Path.Combine(mod, file));
+        CopyTree(Path.Combine(root, "bin", Program.Platform), Path.Combine(mod, "bin", Program.Platform));
+        string dummy = Directory.CreateDirectory(Path.Combine(dir, "LocalMods/Dummy")).FullName;
+        Program.CreateDummy(dummy, game, server: true);
+        File.WriteAllText(Path.Combine(dummy, "DamageFixture.cs"), """
+            using System.Linq;
+            using Barotrauma;
+            using Barotrauma.Items.Components;
+            using Barotrauma.Plugins;
+            public sealed class DamageFixture : IBarotraumaPlugin
+            {
+                public void Init() => PluginServiceProvider.GetService<IDebugConsole>().RegisterCommand(
+                    "smokedamage", "Prepare the isolated repair fixture.", CommandFlags.None, args =>
+                    {
+                        var sub = Submarine.MainSub;
+                        var wall = Structure.WallList.First(w => w.Submarine == sub && w.HasBody && w.SectionCount > 0);
+                        wall.SetDamage(0, 10);
+                        var device = Item.ItemList.First(i => i.Submarine == sub && i.GetComponent<Repairable>() != null);
+                        device.Condition = device.MaxCondition / 2;
+                        var room = Hull.HullList.First(h => h.Submarine == sub);
+                        room.WaterVolume = room.Volume / 2;
+                        ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).Kill(CauseOfDeathType.Unknown, null);
+                    });
+                public void OnContentLoaded() { }
+                public void Dispose() { }
+            }
+            """);
+        using (var builder = new HostClient(host, dir, Port()))
+        {
+            await builder.Handshake("2025-11-25");
+            await builder.Value("build_mod", new { mod = "Dummy" });
+        }
+        new XElement("config", new XAttribute("savepath", dir), new XAttribute("splashscreensenabled", false),
+            new XElement("contentpackages", new XElement("corepackage", new XAttribute("name", "Vanilla")),
+                new XElement("regularpackages", new XElement("package", new XAttribute("name", "BarotraumaMCP")),
+                    new XElement("package", new XAttribute("name", "Dummy"))))).Save(Path.Combine(dir, "config_player.xml"));
+        using var gamePort = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var queryPort = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        new XElement("serversettings", new XAttribute("servername", "MCP smoke"), new XAttribute("password", Guid.NewGuid()),
+            new XAttribute("port", ((IPEndPoint)gamePort.Client.LocalEndPoint!).Port), new XAttribute("queryport", ((IPEndPoint)queryPort.Client.LocalEndPoint!).Port),
+            new XAttribute("ispublic", false), new XAttribute("enableupnp", false), new XAttribute("autorestart", false)).Save(Path.Combine(dir, "serversettings.xml"));
+        gamePort.Close();
+        queryPort.Close();
+
+        int port = Port();
+        using var rpc = new HostClient(host, dir, Port(), port, isolate: true);
+        await rpc.Handshake("2025-11-25");
+        var server = new { target = "server" };
+        try
+        {
+            await rpc.Value("launch_game", new { target = "server", wait_ready_seconds = 45 });
+            var status = await rpc.Value("game_status", server);
+            Program.Check(status.GetProperty("running").GetBoolean() && status.GetProperty("online").GetBoolean() &&
+                status.GetProperty("pids")[0].GetInt32() == status.GetProperty("health").GetProperty("pid").GetInt32(), "live DedicatedServer healthy, matching executable PID");
+            Program.Check(!(await rpc.Value("game_status")).GetProperty("online").GetBoolean(), "client/server endpoints isolated");
+            var logs = await rpc.Value("get_console_logs", new { target = "server", limit = 200 });
+            Program.Check(logs.ToString().Contains("dummy-v1") && logs.ToString().Contains("Starting the server"), "dedicated startup log backfill");
+            var mods = await rpc.Value("list_mods", server);
+            Program.Check(mods.ToString().Contains("BarotraumaMCPServer"), "dedicated enabled plugin registry");
+            string source = Path.Combine(dummy, "Dummy.cs");
+            File.WriteAllText(source, File.ReadAllText(source).Replace("v1", "v2"));
+            var reload = await rpc.Value("reload_mod", new { target = "server", mod = "Dummy" });
+            Program.Check(reload.GetProperty("unloaded").GetProperty("contextCollected").GetBoolean() && reload.GetProperty("build").GetProperty("exitCode").GetInt32() == 0 &&
+                reload.GetProperty("loaded").ToString().Contains("dummy-v2"), "dedicated dummy recompiled, hot reloaded and executed v2");
+            await rpc.Fails("capture_screenshot", server, "409");
+            await rpc.Fails("inspect_ui", server, "409");
+            await rpc.Fails("click_ui", new { target = "server", nodeId = 1 }, "409");
+            await rpc.Fails("control_character", new { target = "server", action = "clear" }, "409");
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+            using var response = await http.PostAsync($"http://127.0.0.1:{port}/tools/capture_screenshot", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+            Program.Check(response.StatusCode == HttpStatusCode.Conflict, "dedicated native HTTP rejects screenshot without waiting for a frame");
+            await Round(rpc);
+            await rpc.Value("stop_game", server);
+            status = await rpc.Value("game_status", server);
+            Program.Check(!status.GetProperty("running").GetBoolean() && !status.GetProperty("online").GetBoolean(), "dedicated native quit, process exited and listener closed");
+        }
+        catch
+        {
+            var crash = await rpc.Value("read_crash_logs", server);
+            Console.Error.WriteLine("Dedicated crash reports: " + crash);
+            var status = await rpc.Value("game_status", server);
+            if (status.GetProperty("online").GetBoolean()) Console.Error.WriteLine(await rpc.Value("get_console_logs", new { target = "server", limit = 30 }));
+            throw;
+        }
+        finally
+        {
+            // The fixture owns only processes whose executable is inside its unique temporary directory.
+            foreach (var p in Process.GetProcessesByName("DedicatedServer"))
+                using (p)
+                    if (!p.HasExited && p.MainModule?.FileName == Path.Combine(dir, local.BinaryName))
+                    {
+                        p.Kill(true);
+                        await p.WaitForExitAsync();
+                    }
+        }
+    }
+
+    private static async Task Round(HostClient rpc)
+    {
+        var server = new { target = "server" };
+        await rpc.Value("start_sub_test", server);
+        var timer = Stopwatch.StartNew();
+        while (true)
+        {
+            var status = await rpc.Value("game_status", server);
+            if (status.TryGetProperty("health", out var health) && health.GetProperty("inRound").GetBoolean()) break;
+            if (timer.Elapsed.TotalSeconds > 45) throw new TimeoutException("Dedicated round did not start.");
+            await Task.Delay(150);
+        }
+        var paused = await rpc.Value("pause_game", new { target = "server", paused = true });
+        var hulls = await rpc.Value("inspect_entity", new { target = "server", query = "hull", limit = 20 });
+        var rooms = hulls.EnumerateArray().Where(e => e.GetProperty("type").ValueEquals("Hull")).ToArray();
+        var pos = rooms[0].GetProperty("position");
+        float x = pos.GetProperty("x").GetSingle(), y = pos.GetProperty("y").GetSingle();
+        var box = await rpc.Value("spawn_item", new { target = "server", identifier = "toolbox", x, y });
+        int boxId = box.GetProperty("id").GetInt32();
+        var prefab = await rpc.Value("inspect_prefab", new { target = "server", category = "item", identifier = "toolbox" });
+        var property = await rpc.Value("set_component_field", new { target = "server", entityId = boxId, component = "ItemContainer", field = "AutoFill", value = false });
+        Program.Check(prefab[0].GetProperty("identifier").ValueEquals("toolbox") && !property.GetProperty("newValue").GetBoolean(), "dedicated prefab inspection and writable component property");
+        var cell = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", containerEntityId = boxId });
+        int cellId = cell.GetProperty("id").GetInt32();
+        Program.Check(cell.GetProperty("container").GetInt32() == boxId, "server spawned battery inside real toolbox inventory");
+        var perf = await rpc.Value("get_perf_stats", server);
+        await rpc.Fails("spawn_item", new { target = "server", identifier = "batterycell", containerEntityId = cellId }, "409");
+        Program.Check((await rpc.Value("get_perf_stats", server)).GetProperty("items").GetInt32() == perf.GetProperty("items").GetInt32(), "rejected container insertion removed temporary item");
+        var actor = await rpc.Value("spawn_character", new { target = "server", species = "human", x, y });
+        int characterId = actor.GetProperty("id").GetInt32();
+        var destination = rooms[1].GetProperty("position");
+        var state = await rpc.Value("set_character_state", new { target = "server", characterId, teleport = destination, afflictions = new[] { new { identifier = "burn", strength = 12 } } });
+        Program.Check(state.GetProperty("afflictions").ToString().Contains("burn") && state.GetProperty("hull").GetInt32() == rooms[1].GetProperty("id").GetInt32() &&
+            Math.Abs(state.GetProperty("position").GetProperty("x").GetSingle() - destination.GetProperty("x").GetSingle()) < 2, "dedicated native affliction and teleport between hulls");
+        state = await rpc.Value("set_character_state", new { target = "server", characterId, heal_all = true });
+        Program.Check(!state.GetProperty("afflictions").ToString().Contains("burn"), "dedicated heal cleared burn");
+        await rpc.Value("combat_metrics", new { target = "server", action = "start" });
+        var step = await rpc.Value("step_frames", new { target = "server", frames = 3 });
+        Program.Check(step.GetProperty("frames").GetInt32() == 3 && Math.Abs(step.GetProperty("roundTime").GetDouble() - paused.GetProperty("roundTime").GetDouble() - 3 / 60.0) < 0.002, "dedicated pause and three fixed world updates");
+        await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
+        await rpc.Value("run_console_command", new { target = "server", command = "smokedamage " + characterId });
+        var cleanup = await rpc.Value("cleanup_entities", new { target = "server", ids = new[] { boxId }, remove_dead = true, repair_submarine = true });
+        Program.Check(cleanup.GetProperty("queuedIds").EnumerateArray().Any(id => id.GetInt32() == characterId) &&
+            cleanup.GetProperty("repairedSections").GetInt32() > 0 && cleanup.GetProperty("repairedDevices").GetInt32() > 0 &&
+            cleanup.GetProperty("drainedHulls").GetInt32() > 0, "dedicated cleanup found corpse, repaired broken wall and equipment, drained water");
+        await rpc.Value("pause_game", new { target = "server", paused = false });
+        await Task.Delay(150);
+        await rpc.Fails("inspect_entity", new { target = "server", id = cellId }, "404");
+        await rpc.Fails("inspect_entity", new { target = "server", id = characterId }, "404");
+        await rpc.Value("end_round", server);
+    }
+}

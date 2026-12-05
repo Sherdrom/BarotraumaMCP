@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using Barotrauma;
+using Barotrauma.Plugins;
 
 namespace BarotraumaMCP;
 
@@ -32,7 +33,7 @@ internal static class ModTools
 
     internal static object Change(string action, string mod, string workspace, ConsoleLog logs)
     {
-        if (!Plugin.AtMenu) throw new ApiError(409, "Return to the single-player main menu first.");
+        if (!Plugin.AtMenu) throw new ApiError(409, "Return to the main menu or server lobby first.");
         var matches = ContentPackageManager.EnabledPackages.All.Where(p =>
             p.Name.Equals(mod, StringComparison.OrdinalIgnoreCase) ||
             Path.GetFileName(Path.GetFullPath(p.Dir)).Equals(mod, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -46,6 +47,16 @@ internal static class ModTools
         if ((bool)Registry.DeclaringType!.GetMethod("IsPluginFileUnloading")!.Invoke(null, [file])!)
             throw new ApiError(409, "The previous load context is still unloading.");
         if (Loaded().Any(p => p.File == file)) throw new ApiError(409, "Plugin is already loaded.");
+#if CLIENT
+        // PluginAssemblyInfo caches its hash. Re-read the current files before loading a rebuilt DLL.
+        var current = new PluginInfoFile(package, file.Path);
+        if (!current.AssemblyInfos.Where(i => i.ShoudLoad()).Select(i => i.AssemblyPath.FullPath)
+            .SequenceEqual(file.AssemblyInfos.Where(i => i.ShoudLoad()).Select(i => i.AssemblyPath.FullPath)))
+            throw new ApiError(409, "Apply the changed plugin manifest in the game's Mods menu.");
+        if (current.VerificationResult != AssemblyVerificationResult.Success &&
+            ContentPackageManager.GetApprovalStatus(current).Values.Any(s => s != PluginApprovalStatus.Approved))
+            throw new ApiError(409, "Confirm the updated plugin in the game's Mods menu before loading it.");
+#endif
         try
         {
             file.LoadFile();

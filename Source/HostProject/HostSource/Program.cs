@@ -4,7 +4,8 @@ using BarotraumaMCP;
 
 Console.InputEncoding = new UTF8Encoding(false);
 Console.OutputEncoding = new UTF8Encoding(false);
-using var game = new GameHost();
+using var game = new GameHost(false);
+using var server = new GameHost(true);
 string[] versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 var empty = JsonSerializer.SerializeToElement(new { });
 bool initialized = false, ready = false;
@@ -12,14 +13,7 @@ using var toolGate = new SemaphoreSlim(1);
 var pending = new List<Task>();
 var stdout = new object();
 // Keep tools/list schemas flat for MCP clients that reject top-level oneOf/allOf while Catalog.Validate enforces full combinations.
-var advertisedTools = Array.ConvertAll(Catalog.Tools, tool => new
-{
-    name = tool.GetProperty("name").GetString(),
-    description = tool.GetProperty("description").GetString(),
-    inputSchema = tool.GetProperty("inputSchema").EnumerateObject()
-        .Where(p => p.Name is not ("oneOf" or "allOf"))
-        .ToDictionary(p => p.Name, p => p.Value)
-});
+var advertisedTools = Array.ConvertAll(Catalog.Tools, Catalog.Advertise);
 void Write(object packet)
 {
     string json = JsonSerializer.Serialize(packet);
@@ -31,7 +25,7 @@ async Task RunTool(JsonElement id, string name, JsonElement args)
     try
     {
         object result;
-        try { Catalog.Validate(name, args); result = await game.Call(name, args); }
+        try { Catalog.Validate(name, args); result = await (Catalog.ServerTarget(args) ? server : game).Call(name, Catalog.GameArguments(args)); }
         catch (Exception ex) { result = GameHost.Text(ex.Message, true); }
         Write(new { jsonrpc = "2.0", id, result });
     }

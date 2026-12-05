@@ -7,11 +7,19 @@ namespace BarotraumaMCP;
 
 internal sealed class Simulation
 {
-    internal static bool InWorld => GameMain.IsSingleplayer && GameMain.GameSession is { IsRunning: true, RoundEnding: false }
+    internal static bool InWorld =>
+#if CLIENT
+        GameMain.IsSingleplayer &&
+#endif
+        GameMain.GameSession is { IsRunning: true, RoundEnding: false }
         && Screen.Selected is GameScreen;
     internal static void RequireWorld()
     {
+#if CLIENT
         if (!InWorld) throw new ApiError(409, "Requires a running single-player round on the game screen.");
+#else
+        if (!InWorld) throw new ApiError(409, "Requires a running server round.");
+#endif
     }
 
     private GameSession? session;
@@ -54,7 +62,9 @@ internal sealed class Simulation
         if (!updated || request == null) return;
         updated = false;
         if (++completed < wanted) return;
+#if CLIENT
         Timing.Alpha = 1;
+#endif
         request.SetResult(new { frames = completed, roundTime = session!.RoundDuration, paused = true });
         request = null;
     }
@@ -72,6 +82,15 @@ internal sealed class Simulation
         session = null;
     }
 
+#if SERVER
+    internal static bool BeforeWorldUpdate()
+    {
+        var time = Plugin.Active?.Time;
+        if (time?.Paused != true) return true;
+        time.updated = time.request != null;
+        return time.updated;
+    }
+#else
     // Only replace the simulation decisions inside the fixed loop. Draw, GUI, native pause state and the HTTP pump stay live.
     internal static IEnumerable<CodeInstruction> UpdateLoop(IEnumerable<CodeInstruction> instructions)
     {
@@ -113,4 +132,5 @@ internal sealed class Simulation
         var time = Plugin.Active?.Time;
         if (screen is GameScreen && time?.request != null && time.Paused) time.updated = true;
     }
+#endif
 }

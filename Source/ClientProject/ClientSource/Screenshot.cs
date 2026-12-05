@@ -59,9 +59,11 @@ internal static class Screenshot
         if (a.TryGetProperty("save_path", out _))
         {
             string input = Path.GetFullPath(a.Text("save_path"), workspace);
-            string tmp = new DirectoryInfo("/tmp").ResolveLinkTarget(true)?.FullName ?? "/tmp";
-            string root = new[] { workspace, "/tmp", tmp }.FirstOrDefault(r => input.StartsWith(r + "/", StringComparison.Ordinal))
-                ?? throw new ArgumentException("save_path must be inside this mod or /tmp.");
+            string tmp = OperatingSystem.IsWindows() ? Path.TrimEndingDirectorySeparator(Path.GetTempPath()) : "/tmp";
+            string resolved = new DirectoryInfo(tmp).ResolveLinkTarget(true)?.FullName ?? tmp;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string root = new[] { workspace, tmp, resolved }.FirstOrDefault(r => input.StartsWith(r + Path.DirectorySeparatorChar, comparison))
+                ?? throw new ArgumentException("save_path must be inside this mod or " + tmp);
             path = Paths.Within(root, Path.GetRelativePath(root, input));
             using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             png.Position = 0;

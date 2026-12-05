@@ -5,3 +5,5 @@
 .vs
 .codegraph
 .DS_Store
+/Source/*Project/obj/
+/Source/Tests/obj/

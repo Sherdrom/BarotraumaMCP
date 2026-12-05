@@ -218,8 +218,10 @@ internal static class PhaseTwo
         AccessTools.Field(typeof(Affliction), "_strength").SetValue(injury, 8f);
         map.Add(injury, null);
         AccessTools.Field(typeof(CharacterHealth), "vitality").SetValue(health, 85f);
-        AccessTools.Method(telemetry, "AfterCharacter").Invoke(null,
-            [target, attack, target, new AttackResult([], Bare<Limb>()), before[1]]);
+        // The native constructor for a limb hit gained an argument between the reference pack and the installed game.
+        object hit = new AttackResult(0);
+        typeof(AttackResult).GetField(nameof(AttackResult.HitLimb))!.SetValue(hit, Bare<Limb>());
+        AccessTools.Method(telemetry, "AfterCharacter").Invoke(null, [target, attack, target, hit, before[1]]);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

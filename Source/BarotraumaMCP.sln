@@ -12,12 +12,50 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BarotraumaMCPHost", "HostPr
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Smoke", "Tests\Smoke.csproj", "{00F2A333-0C35-4018-A616-86AF085FA5F1}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MacServer", "ServerProject\MacServer.csproj", "{BA83E9D3-6A84-4C58-B6DE-84BBBCD01FD4}"
+EndProject
+Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "WindowsSharedProject", "SharedProject\WindowsSharedProject.shproj", "{00F6FF1F-6255-4EA3-A2B1-8B4C3BBF1A8A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WindowsClient", "ClientProject\WindowsClient.csproj", "{820AD269-48C9-414A-BA31-B849B551134F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WindowsServer", "ServerProject\WindowsServer.csproj", "{69819295-727D-44EA-947C-A1FA4907607C}"
+EndProject
+Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "LinuxSharedProject", "SharedProject\LinuxSharedProject.shproj", "{E54F7869-BAA5-4641-AF50-1A0A5EB82EC0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LinuxClient", "ClientProject\LinuxClient.csproj", "{B40EF6EE-CAB0-40C3-8196-B9DFB3115C1E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LinuxServer", "ServerProject\LinuxServer.csproj", "{A2999A7E-FEF3-47C5-A69A-56E791605014}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "WindowsSolution", "WindowsSolution", "{6E7B0E11-C9DE-4DC2-ACB0-0322BEA28158}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "LinuxSolution", "LinuxSolution", "{EDCBAC32-FA7B-41AB-B584-D7E8D8F6FF1C}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A2999A7E-FEF3-47C5-A69A-56E791605014}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A2999A7E-FEF3-47C5-A69A-56E791605014}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A2999A7E-FEF3-47C5-A69A-56E791605014}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A2999A7E-FEF3-47C5-A69A-56E791605014}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B40EF6EE-CAB0-40C3-8196-B9DFB3115C1E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B40EF6EE-CAB0-40C3-8196-B9DFB3115C1E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B40EF6EE-CAB0-40C3-8196-B9DFB3115C1E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B40EF6EE-CAB0-40C3-8196-B9DFB3115C1E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{69819295-727D-44EA-947C-A1FA4907607C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{69819295-727D-44EA-947C-A1FA4907607C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{69819295-727D-44EA-947C-A1FA4907607C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{69819295-727D-44EA-947C-A1FA4907607C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{820AD269-48C9-414A-BA31-B849B551134F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{820AD269-48C9-414A-BA31-B849B551134F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{820AD269-48C9-414A-BA31-B849B551134F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{820AD269-48C9-414A-BA31-B849B551134F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BA83E9D3-6A84-4C58-B6DE-84BBBCD01FD4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BA83E9D3-6A84-4C58-B6DE-84BBBCD01FD4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BA83E9D3-6A84-4C58-B6DE-84BBBCD01FD4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BA83E9D3-6A84-4C58-B6DE-84BBBCD01FD4}.Release|Any CPU.Build.0 = Release|Any CPU
 		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -36,10 +74,24 @@ Global
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624} = {89C407D5-901F-411F-A653-5BD343A0A0BA}
+		{BA83E9D3-6A84-4C58-B6DE-84BBBCD01FD4} = {89C407D5-901F-411F-A653-5BD343A0A0BA}
 		{2C73334F-8FE8-4DD5-B6D9-08B1FC0310B8} = {89C407D5-901F-411F-A653-5BD343A0A0BA}
+		{820AD269-48C9-414A-BA31-B849B551134F} = {6E7B0E11-C9DE-4DC2-ACB0-0322BEA28158}
+		{69819295-727D-44EA-947C-A1FA4907607C} = {6E7B0E11-C9DE-4DC2-ACB0-0322BEA28158}
+		{00F6FF1F-6255-4EA3-A2B1-8B4C3BBF1A8A} = {6E7B0E11-C9DE-4DC2-ACB0-0322BEA28158}
+		{B40EF6EE-CAB0-40C3-8196-B9DFB3115C1E} = {EDCBAC32-FA7B-41AB-B584-D7E8D8F6FF1C}
+		{A2999A7E-FEF3-47C5-A69A-56E791605014} = {EDCBAC32-FA7B-41AB-B584-D7E8D8F6FF1C}
+		{E54F7869-BAA5-4641-AF50-1A0A5EB82EC0} = {EDCBAC32-FA7B-41AB-B584-D7E8D8F6FF1C}
 	EndGlobalSection
 	GlobalSection(SharedMSBuildProjectFiles) = preSolution
 		SharedProject\MacSharedProject.projitems*{07f92a9c-fb85-45e9-ae74-af6a2a36d624}*SharedItemsImports = 5
+		SharedProject\MacSharedProject.projitems*{ba83e9d3-6a84-4c58-b6de-84bbbcd01fd4}*SharedItemsImports = 5
 		SharedProject\MacSharedProject.projitems*{2c73334f-8fe8-4dd5-b6d9-08b1fc0310b8}*SharedItemsImports = 13
+		SharedProject\WindowsSharedProject.projitems*{820ad269-48c9-414a-ba31-b849b551134f}*SharedItemsImports = 5
+		SharedProject\WindowsSharedProject.projitems*{69819295-727d-44ea-947c-a1fa4907607c}*SharedItemsImports = 5
+		SharedProject\WindowsSharedProject.projitems*{00f6ff1f-6255-4ea3-a2b1-8b4c3bbf1a8a}*SharedItemsImports = 13
+		SharedProject\LinuxSharedProject.projitems*{b40ef6ee-cab0-40c3-8196-b9dfb3115c1e}*SharedItemsImports = 5
+		SharedProject\LinuxSharedProject.projitems*{a2999a7e-fef3-47c5-a69a-56e791605014}*SharedItemsImports = 5
+		SharedProject\LinuxSharedProject.projitems*{e54f7869-baa5-4641-af50-1a0a5eb82ec0}*SharedItemsImports = 13
 	EndGlobalSection
 EndGlobal

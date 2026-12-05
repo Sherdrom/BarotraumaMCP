@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PluginInfos notsyncedinmultiplayer="true">
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Mac/Client/BarotraumaMCPClient.dll" platforms="Mac" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Mac/Server/BarotraumaMCPServer.dll" platforms="Mac" targets="Server" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Client/BarotraumaMCPClient.dll" platforms="Windows" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Server/BarotraumaMCPServer.dll" platforms="Windows" targets="Server" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Linux/Client/BarotraumaMCPClient.dll" platforms="Linux" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Linux/Server/BarotraumaMCPServer.dll" platforms="Linux" targets="Server" />
 </PluginInfos>

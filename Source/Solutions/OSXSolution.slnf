@@ -2,7 +2,10 @@
   "solution": {
     "path": "../BarotraumaMCP.sln",
     "projects": [
-      "ClientProject\\MacClient.csproj"
+      "ClientProject\\MacClient.csproj",
+      "ServerProject\\MacServer.csproj",
+      "HostProject\\BarotraumaMCPHost.csproj",
+      "Tests\\Smoke.csproj"
     ]
   }
 }

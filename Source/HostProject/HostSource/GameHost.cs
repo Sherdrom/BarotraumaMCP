@@ -4,9 +4,9 @@ using System.Text.Json;
 
 namespace BarotraumaMCP;
 
-internal sealed class GameHost : IDisposable
+internal sealed class GameHost(bool server) : IDisposable
 {
-    private readonly LocalGame game = new();
+    private readonly LocalGame game = new(server);
     private readonly HttpClient http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(120) };
 
@@ -15,10 +15,11 @@ internal sealed class GameHost : IDisposable
 
     private async Task<JsonElement> Request(string name, object? args = null, CancellationToken token = default)
     {
-        string address = Environment.GetEnvironmentVariable("BAROTRAUMA_MCP_URL") ?? "http://127.0.0.1:27095";
+        string variable = server ? "BAROTRAUMA_MCP_SERVER_URL" : "BAROTRAUMA_MCP_URL";
+        string address = Environment.GetEnvironmentVariable(variable) ?? (server ? "http://127.0.0.1:27096" : "http://127.0.0.1:27095");
         if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme != "http" ||
             url.Host is not ("127.0.0.1" or "localhost") || url.AbsolutePath != "/" || url.UserInfo != "" || url.Query != "" || url.Fragment != "")
-            throw new ArgumentException("BAROTRAUMA_MCP_URL must be a local HTTP origin.");
+            throw new ArgumentException(variable + " must be a local HTTP origin.");
         using var request = new HttpRequestMessage(args == null ? HttpMethod.Get : HttpMethod.Post,
             new Uri(url, args == null ? "/health" : "/tools/" + name));
         if (args != null) request.Content = new StringContent(JsonSerializer.Serialize(args), Encoding.UTF8, "application/json");
@@ -51,7 +52,7 @@ internal sealed class GameHost : IDisposable
                 int wait = a.Int("wait_ready_seconds", 0, 0, 60);
                 return Json(new { launchRequested = true, health = wait == 0 ? (JsonElement?)null : await WaitReady(wait) });
             case "stop_game":
-                await game.Stop();
+                await Stop();
                 return Json(new { running = false });
             case "read_crash_logs": return Json(game.Crash(a));
             case "build_mod":
@@ -71,6 +72,24 @@ internal sealed class GameHost : IDisposable
                         height = image.GetProperty("height"), path = image.GetProperty("path") }) } }, isError = false };
             default: return Json(await Request(name, a));
         }
+    }
+
+    private async Task Stop()
+    {
+        var pids = game.Pids();
+        if (server && pids.Length != 0)
+        {
+            try
+            {
+                var health = await Request("health");
+                if (!pids.Contains(health.GetProperty("pid").GetInt32())) throw new InvalidOperationException("Server plugin PID differs from the local executable.");
+                await Request("run_console_command", new { command = "quit" });
+                await game.WaitForExit(pids);
+                return;
+            }
+            catch (IOException) { /* Offline plugin: fall back to the platform's normal termination signal. */ }
+        }
+        await game.Stop(pids);
     }
 
     private async Task<JsonElement> WaitReady(int seconds, bool mainMenu = false)
@@ -143,7 +162,7 @@ internal sealed class GameHost : IDisposable
             // Recheck the process identity before acting on a different or stale loopback service.
             var current = game.Pids();
             if (current.Any(pid => pid != originalPid)) throw new InvalidOperationException("The client process changed during reload.", ex);
-            if (current.Length > 0) await game.Stop();
+            if (current.Length > 0) await Stop();
             try { if (project != null && build == null) build = await LocalGame.Build(project, "Debug"); }
             finally { await game.Launch(); }
             var ready = await WaitReady(60, mainMenu: true);

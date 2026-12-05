@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Barotrauma;
 using Barotrauma.Items.Components;
+using Barotrauma.Plugins;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 
@@ -16,12 +17,17 @@ internal static class Inspect
     {
         string q = a.Text("query", "");
         int limit = a.Int("limit", 50, 1, 200);
-        return Harmony.GetAllPatchedMethods().Select(m =>
+        bool conflicts = a.Flag("conflicts_only");
+        return Harmony.GetAllPatchedMethods().Select(m => (method: m, info: Harmony.GetPatchInfo(m)))
+            .Where(x => !conflicts || x.info.Owners.Distinct().Skip(1).Any()).Select(x =>
         {
-            var p = Harmony.GetPatchInfo(m);
+            var (m, p) = x;
+            static object[] Details(string kind, IEnumerable<Patch> patches) => patches.Select(v => (object)new
+                { kind, v.owner, v.priority, v.before, v.after }).ToArray();
             static string[] Owners(IEnumerable<Patch> patches) => patches.Select(x => x.owner).Distinct().ToArray();
             return new { method = $"{m.DeclaringType?.FullName}.{m}", prefix = Owners(p.Prefixes), postfix = Owners(p.Postfixes),
-                transpiler = Owners(p.Transpilers), finalizer = Owners(p.Finalizers) };
+                transpiler = Owners(p.Transpilers), finalizer = Owners(p.Finalizers),
+                patches = Details("prefix", p.Prefixes).Concat(Details("postfix", p.Postfixes)).Concat(Details("transpiler", p.Transpilers)).Concat(Details("finalizer", p.Finalizers)).ToArray() };
         }).Where(p => Matches(p.method, q) || p.prefix.Concat(p.postfix).Concat(p.transpiler).Concat(p.finalizer).Any(id => Matches(id, q)))
           .Take(limit).ToArray();
     }
@@ -125,6 +131,11 @@ internal static class Inspect
         else value = v.GetString() ?? throw new ArgumentException("Expected a string.");
         var before = Scalar(Get(m, c));
         if (m is FieldInfo f) f.SetValue(c, value); else ((PropertyInfo)m).SetValue(c, value);
+#if SERVER
+        var editable = item.GetProperties<Editable>().FirstOrDefault(p => p.obj == c && p.property.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase));
+        if (editable.property != null) PluginServiceProvider.GetService<IGameNetwork>().CreateVanillaEntityEvent(item,
+            new Item.ChangePropertyEventData(editable.property, c));
+#endif
         return new { entityId = item.ID, component, field, oldValue = before, newValue = Scalar(Get(m, c)) };
 
         static float Finite(JsonElement element) => float.IsFinite(element.GetSingle()) ? element.GetSingle() : throw new ArgumentException("Expected finite number.");

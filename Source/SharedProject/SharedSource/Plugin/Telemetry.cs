@@ -38,6 +38,7 @@ internal sealed class Telemetry
         if (hooks != null) windowMax = Math.Max(windowMax, lastUpdate);
     }
 
+#if CLIENT
     internal void Draw()
     {
         if (hooks == null || GameMain.PerformanceCounter?.CurrentFramesPerSecond is not > 0) return;
@@ -46,11 +47,15 @@ internal sealed class Telemetry
         minFps = frameCount++ == 0 ? fps : Math.Min(fps, minFps);
     }
 
+#endif
     internal object Perf() => new
     {
+#if CLIENT
+        particles = GameMain.ParticleManager?.ParticleCount ?? 0,
         fps = GameMain.PerformanceCounter?.CurrentFramesPerSecond ?? 0, smoothedFps = GameMain.PerformanceCounter?.AverageFramesPerSecond ?? 0,
+#endif
         lastUpdateMs = lastUpdate, maxUpdateMs = maxUpdate, items = Item.ItemList.Count, characters = Character.CharacterList.Count,
-        hulls = Hull.HullList.Count, particles = GameMain.ParticleManager?.ParticleCount ?? 0,
+        hulls = Hull.HullList.Count,
         managedBytes = GC.GetTotalMemory(false), gcCollections = GcCounts()
     };
 

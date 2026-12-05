@@ -1,0 +1,6 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <SharedGUID>e54f7869-baa5-4641-af50-1a0a5eb82ec0</SharedGUID>
+  </PropertyGroup>
+  <Import Project="SharedProject.projitems" />
+</Project>

@@ -70,7 +70,10 @@ internal sealed class HttpBridge : IDisposable
 
     internal async Task<object> Dispatch(string name, JsonElement body, CancellationToken stop = default)
     {
-        if (name is "click_ui" or "pause_game" or "step_frames" or "control_character" or "get_perf_stats" or "combat_metrics")
+#if SERVER
+        if (Catalog.ClientOnly(name)) throw new ApiError(409, name + " requires a graphical client.");
+#endif
+        if (name != "health")
             Catalog.Validate(name, body);
         var queue = name == "capture_screenshot" ? frames : pending;
         if (queue.Count >= 64) throw new ApiError(503, "Game request queue is full.");

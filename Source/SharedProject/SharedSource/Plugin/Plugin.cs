@@ -11,10 +11,12 @@ public sealed class Plugin : IBarotraumaPlugin
     private static Plugin? active;
     internal static Plugin? Active => active;
     internal readonly Simulation Time = new();
-    internal readonly TestInput Input = new();
     internal readonly Telemetry Stats = new();
+#if CLIENT
+    internal readonly TestInput Input = new();
     private readonly UiTools ui = new();
     internal bool Driving => Time.Paused || Input.Active && Simulation.InWorld;
+#endif
     private readonly ConsoleLog logs = new();
     private HttpBridge? bridge;
     private Harmony? harmony;
@@ -22,8 +24,13 @@ public sealed class Plugin : IBarotraumaPlugin
 
     public void Init()
     {
-        if (!int.TryParse(Environment.GetEnvironmentVariable("BAROTRAUMA_MCP_PORT") ?? "27095", out int port) || port is < 1 or > 65535)
-            throw new ArgumentException("Invalid BAROTRAUMA_MCP_PORT.");
+#if SERVER
+        const string portVariable = "BAROTRAUMA_MCP_SERVER_PORT", defaultPort = "27096";
+#else
+        const string portVariable = "BAROTRAUMA_MCP_PORT", defaultPort = "27095";
+#endif
+        if (!int.TryParse(Environment.GetEnvironmentVariable(portVariable) ?? defaultPort, out int port) || port is < 1 or > 65535)
+            throw new ArgumentException("Invalid " + portVariable);
         workspace = Path.GetFullPath(PluginServiceProvider.GetService<IContentPackageRetrievalService>().ContentPackage.Dir);
         harmony = PluginServiceProvider.GetService<IHarmonyProvider>().GetHarmony();
         bridge = new HttpBridge(Execute);
@@ -34,6 +41,14 @@ public sealed class Plugin : IBarotraumaPlugin
             var hooks = PluginServiceProvider.GetService<ISimpleHookService>();
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(Time.EndFixedStep);
             hooks.RegisterHook<PluginRoundEndedDelegate>(_ => EndSession());
+#if SERVER
+            hooks.RegisterHook<PluginOnPreUpdateDelegate>(_ => BeforeUpdate());
+            hooks.RegisterHook<PluginOnPostUpdateDelegate>(_ => Stats.EndUpdate());
+            harmony.Patch(AccessTools.DeclaredMethod(ConsoleLog.Native, "Update"),
+                postfix: new HarmonyMethod(typeof(Plugin), nameof(OnServerConsoleUpdate)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(GameScreen), nameof(GameScreen.Update)),
+                prefix: new HarmonyMethod(typeof(Simulation), nameof(Simulation.BeforeWorldUpdate)));
+#else
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Draw", [typeof(GameTime)]),
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(OnDraw)));
             // The native update-hook enumerator can still hold the target mod's delegate until Update returns.
@@ -44,26 +59,41 @@ public sealed class Plugin : IBarotraumaPlugin
                 prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyDown), [typeof(InputType)]),
                 postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyDown)));
+#endif
             bridge.Start(port);
         }
         catch { Dispose(); throw; }
     }
 
     public void OnContentLoaded() { }
+#if SERVER
+    // Dispatch outside native hook enumeration so unloading another mod releases its delegates.
+    private static void OnServerConsoleUpdate() => OnUpdate();
+#else
     private static void OnDraw() { active?.Stats.Draw(); active?.bridge?.Draw(); }
+#endif
     private static void BeforeUpdate() => active?.Stats.BeginUpdate();
     private static void OnUpdate()
     {
         if (active is not { } plugin) return;
+#if CLIENT
         plugin.Stats.EndUpdate();
+#endif
         plugin.Time.Check();
+#if CLIENT
         plugin.Input.Check();
+#endif
         plugin.Stats.Check();
         plugin.bridge?.Update();
     }
 
+#if SERVER
+    internal static bool InRound => GameMain.Server?.GameStarted == true && GameMain.GameSession?.IsRunning == true;
+    internal static bool AtMenu => GameMain.Server != null && Screen.Selected == GameMain.NetLobbyScreen && GameMain.GameSession?.IsRunning != true;
+#else
     internal static bool InRound => GameMain.GameSession?.IsRunning == true;
     internal static bool AtMenu => Screen.Selected is MainMenuScreen && !InRound && GameMain.IsSingleplayer;
+#endif
 
     private object Execute(string name, JsonElement a) => name switch
     {
@@ -75,15 +105,17 @@ public sealed class Plugin : IBarotraumaPlugin
         "list_harmony_patches" => Inspect.Patches(a),
         "inspect_prefab" => Inspect.Prefabs(a),
         "inspect_entity" => Inspect.Entities(a),
+#if CLIENT
+        "control_character" => Input.Command(a, harmony!),
+        "capture_screenshot" => Screenshot.Capture(a, workspace),
         "inspect_ui" => ui.Inspect(a),
         "click_ui" => ui.Click(a),
+#endif
         "pause_game" => Time.Pause(a),
         "step_frames" => Time.Step(a),
-        "control_character" => Input.Command(a, harmony!),
         "get_perf_stats" => Stats.Perf(),
         "combat_metrics" => Stats.Command(a, harmony!),
-        "capture_screenshot" => Screenshot.Capture(a, workspace),
-        "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
+        "set_character_state" or "cleanup_entities" or "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
             => Sandbox.Execute(name, a, logs),
         _ => throw new ApiError(404, "Unknown game tool.")
     };
@@ -91,14 +123,18 @@ public sealed class Plugin : IBarotraumaPlugin
     private void EndSession()
     {
         Time.Clear();
+#if CLIENT
         Input.Stop();
+#endif
         Stats.Stop();
     }
 
     public void Dispose()
     {
         EndSession();
+#if CLIENT
         ui.Clear();
+#endif
         logs.Stop();
         if (active == this) active = null;
         bridge?.Dispose();
