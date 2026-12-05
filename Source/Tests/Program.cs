@@ -31,8 +31,14 @@ internal static class Program
             string path = Path.Combine(game, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
-        string scratch = Directory.CreateDirectory(Path.Combine(root, "Tests/obj/smoke-" + Guid.NewGuid().ToString("N"))).FullName;
-        try { Directory.SetCurrentDirectory(scratch); ExerciseHost(root, scratch, game); }
+        string scratch = Directory.CreateDirectory(Path.Combine(root, "Source/obj/smoke-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            // Fixture mods use their own deployment paths instead of inheriting Source/Directory.Build.props.
+            File.WriteAllText(Path.Combine(scratch, "Directory.Build.props"), "<Project />");
+            Directory.SetCurrentDirectory(scratch);
+            ExerciseHost(root, scratch, game);
+        }
         finally { Directory.SetCurrentDirectory(root); Directory.Delete(scratch, true); }
     }
 
@@ -43,8 +49,7 @@ internal static class Program
         int port = ((IPEndPoint)socket.LocalEndpoint).Port;
         socket.Stop();
         Environment.SetEnvironmentVariable("BAROTRAUMA_MCP_PORT", port.ToString());
-        string config = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
-        string host = Path.Combine(root, $"Host/bin/{config}/net8.0/BarotraumaMCPHost.dll");
+        string host = Path.Combine(root, "MCPHost", "BarotraumaMCPHost.dll");
         foreach (var version in new[] { "2024-11-05", "2025-03-26", "2025-06-18" })
         {
             using var older = new HostClient(host, scratch, port);

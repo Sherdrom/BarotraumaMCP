@@ -1,9 +1,5 @@
-Source/bin
-Source/obj
-Host/bin
-Host/obj
-Tests/bin
-Tests/obj
+/Source/obj/
+/Source/bin/
 **/*.user
 **/launchSettings.json
 .vs

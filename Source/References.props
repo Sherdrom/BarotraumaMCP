@@ -1,0 +1,25 @@
+<Project>
+  <PropertyGroup>
+    <GameDir>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '../../..'))</GameDir>
+    <Refs Condition="'$(Refs)' == ''">$(GameDir)</Refs>
+    <RefPlatform>$(PlatformName)</RefPlatform>
+    <RefPlatform Condition="'$(PlatformName)' == 'Mac'">OSX</RefPlatform>
+    <MonoGamePlatform>$(PlatformName)</MonoGamePlatform>
+    <MonoGamePlatform Condition="'$(PlatformName)' == 'Mac'">MacOS</MonoGamePlatform>
+    <GameAssembly Condition="'$(BuildTarget)' == 'Client'">Barotrauma</GameAssembly>
+    <GameAssembly Condition="'$(BuildTarget)' == 'Server'">DedicatedServer</GameAssembly>
+    <GameReferenceDir>$(GameDir)</GameReferenceDir>
+    <GameReferenceDir Condition="Exists('$(Refs)/$(RefPlatform)/$(GameAssembly).dll')">$(Refs)/$(RefPlatform)</GameReferenceDir>
+    <GameReference>$(GameReferenceDir)/$(GameAssembly).dll</GameReference>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(GameAssembly)" HintPath="$(GameReference)" Private="false" />
+    <Reference Include="BarotraumaCore" HintPath="$(GameReferenceDir)/BarotraumaCore.dll" Private="false" />
+    <Reference Include="0Harmony;MonoGame.Framework.$(MonoGamePlatform).NetStandard;Farseer.NetStandard;XNATypes;System.Collections.Immutable;System.Reflection.Metadata">
+      <HintPath>$(GameDir)/%(Identity).dll</HintPath>
+      <HintPath Condition="Exists('$(Refs)/%(Identity).dll')">$(Refs)/%(Identity).dll</HintPath>
+      <HintPath Condition="Exists('$(Refs)/$(RefPlatform)/%(Identity).dll')">$(Refs)/$(RefPlatform)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

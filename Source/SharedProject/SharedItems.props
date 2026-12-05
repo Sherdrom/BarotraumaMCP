@@ -1,0 +1,15 @@
+<Project>
+  <Import Project="../References.props" />
+  <PropertyGroup>
+    <Company>BarotraumaMCP</Company>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <Target Name="ReadGameVersion" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="ResolveReferences">
+    <GetAssemblyIdentity AssemblyFiles="$(GameReference)">
+      <Output TaskParameter="Assemblies" ItemName="GameAssemblyIdentity" />
+    </GetAssemblyIdentity>
+    <ItemGroup>
+      <AssemblyMetadata Include="GameVersion" Value="@(GameAssemblyIdentity->'%(Version)')" />
+    </ItemGroup>
+  </Target>
+</Project>

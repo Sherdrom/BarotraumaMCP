@@ -5,18 +5,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseAppHost>false</UseAppHost>
-    <GameDir>$(MSBuildProjectDirectory)/../../..</GameDir>
+    <GameDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '../../../..'))</GameDir>
     <!-- Use Barotrauma's x64 runtime and dependencies, including on Apple Silicon. -->
     <RunCommand Condition="Exists('/usr/local/share/dotnet/x64/dotnet')">/usr/local/share/dotnet/x64/dotnet</RunCommand>
-    <RunWorkingDirectory>$(MSBuildProjectDirectory)/..</RunWorkingDirectory>
-    <RunArguments>exec --depsfile "../../Barotrauma.deps.json" --runtimeconfig "../../Barotrauma.runtimeconfig.json" "Tests/bin/$(Configuration)/net8.0/Smoke.dll"</RunArguments>
+    <RunWorkingDirectory>$(MSBuildProjectDirectory)/../..</RunWorkingDirectory>
+    <RunArguments>exec --depsfile "$(GameDir)Barotrauma.deps.json" --runtimeconfig "$(GameDir)Barotrauma.runtimeconfig.json" "$(ArtifactsPath)/bin/Smoke/$(Configuration.ToLowerInvariant())/Smoke.dll"</RunArguments>
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="SdkHost" Value="$(NetCoreRoot)dotnet" />
-    <ProjectReference Include="../Source/BarotraumaMCPClient.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="../Host/BarotraumaMCPHost.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="../ClientProject/MacClient.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../HostProject/BarotraumaMCPHost.csproj" ReferenceOutputAssembly="false" Private="false" />
     <Reference Include="Barotrauma;BarotraumaCore;0Harmony;MonoGame.Framework.MacOS.NetStandard;XNATypes;System.Collections.Immutable;System.Reflection.Metadata">
-      <HintPath>$(GameDir)/%(Identity).dll</HintPath>
+      <HintPath>$(GameDir)%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

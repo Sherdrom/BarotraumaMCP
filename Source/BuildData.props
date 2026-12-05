@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <ModName>BarotraumaMCP</ModName>
+  </PropertyGroup>
+  <Import Project="$(MSBuildThisFileDirectory)UserBuildData.props" Condition="Exists('$(MSBuildThisFileDirectory)UserBuildData.props')" />
+  <PropertyGroup>
+    <ModDeployDir Condition="'$(ModDeployDir)' == ''">$(MSBuildThisFileDirectory)bin/LocalMods</ModDeployDir>
+    <PluginDeployDir>$(ModDeployDir)/bin/$(PlatformName)/$(BuildTarget)</PluginDeployDir>
+    <HostDeployDir>$(ModDeployDir)/MCPHost</HostDeployDir>
+  </PropertyGroup>
+</Project>

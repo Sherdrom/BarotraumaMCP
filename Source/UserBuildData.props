@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup>
+    <ModDeployDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</ModDeployDir>
+  </PropertyGroup>
+</Project>

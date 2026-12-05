@@ -1,0 +1,8 @@
+{
+  "solution": {
+    "path": "../BarotraumaMCP.sln",
+    "projects": [
+      "ClientProject\\MacClient.csproj"
+    ]
+  }
+}

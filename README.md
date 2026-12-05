@@ -6,28 +6,52 @@
 
 ## 构建与启用
 
-将本目录放在 `Barotrauma.app/Contents/MacOS/LocalMods/BarotraumaMCP`。在模组根目录执行以下命令。需要支持 `.slnx` 的 .NET SDK 及 .NET 8 引用程序集。三个工程均为纯 C#，直接引用 BCL 和游戏自带程序集。
+将本目录放在 `Barotrauma.app/Contents/MacOS/LocalMods/BarotraumaMCP`。使用 .NET 8 或更高版本 SDK，并准备 .NET 8 引用程序集。在模组根目录构建 Client、Host 和 Smoke，再运行集成测试。
 
 ```sh
-dotnet build -p:NuGetAudit=false --disable-build-servers -m:1
-dotnet run --project Tests/Smoke.csproj --no-build
+dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-servers -m:1
+dotnet run --project Source/Tests/Smoke.csproj --no-build
 ```
 
-在游戏主菜单的「模组」中启用 **BarotraumaMCP**，应用更改，按游戏提示授权本地 C# 插件。原生加载器读取 `bin/Mac/Client/BarotraumaMCPClient.dll`。Host 和测试分别输出到 `Host/bin/` 和 `Tests/bin/`。Host 以 .NET 8 为目标，机器只有更高主版本的运行时时可向前滚动。
+单独构建并部署 macOS 游戏插件可使用解决方案筛选器。
+
+```sh
+dotnet build Source/Solutions/OSXSolution.slnf -p:NuGetAudit=false --disable-build-servers -m:1
+```
+
+默认从本机游戏目录读取引用和游戏版本。若要使用自定义引用，可向构建命令传入 `-p:Refs=/path/to/Refs`，其中 `OSX/` 存放 `Barotrauma.dll` 和 `BarotraumaCore.dll`。
+
+| 目录 | 用途 |
+| --- | --- |
+| `Source/ClientProject/ClientSource/` | 游戏内插件，默认引用本机游戏目录的 DLL |
+| `Source/SharedProject/SharedSource/` | Client 和 Host 共用的参数、路径及 JSON 处理代码 |
+| `Source/HostProject/HostSource/` | 独立 stdio Host 及两端共用的工具目录 `Catalog.cs` |
+| `Source/Tests/` | Smoke 集成测试 |
+| `Source/obj/` | 集中构建中间产物 |
+| `MCPHost/` | 构建自动部署的独立 stdio Host（`BarotraumaMCPHost.dll` 及运行配置） |
+| `bin/Mac/Client/` | 供原生加载器使用的 Client DLL 和同名 `.deps.json` |
+
+在游戏主菜单的「模组」中启用 **BarotraumaMCP**，应用更改，按游戏提示授权本地 C# 插件。Host 只依赖 BCL，以 .NET 8 为目标，机器只有更高主版本的运行时时可向前滚动。
 
 ## 连接 AI 客户端
 
 在模组根目录运行以下命令，任选正在使用的客户端。DLL 的绝对路径作为一个参数传递，可包含空格。
 
 ```sh
-host="$PWD/Host/bin/Debug/net8.0/BarotraumaMCPHost.dll"
+host="$PWD/MCPHost/BarotraumaMCPHost.dll"
 sdk="$(command -v dotnet)"
 
 codex mcp add barotrauma -- "$sdk" "$host"
 claude mcp add --transport stdio barotrauma -- "$sdk" "$host"
 ```
 
-在 T3 Code 中可让代理「为当前项目添加名为 barotrauma 的 stdio MCP 服务」。将上面 `sdk` 的绝对路径交给 `command`，将 `host` 的绝对路径作为 `args` 数组的唯一元素。T3 的 `t3_mcp_server_update` 接受这两个字段。使用 Release 构建时，将路径中的 `Debug` 改为 `Release`。[Claude Code 本地 stdio 配置](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server)
+本机部署后的 Host 绝对路径为
+
+```text
+/Users/sherd/Library/Application Support/Steam/steamapps/common/Barotrauma/Barotrauma.app/Contents/MacOS/LocalMods/BarotraumaMCP/MCPHost/BarotraumaMCPHost.dll
+```
+
+在 T3 Code 中可让代理「为当前项目添加名为 barotrauma 的 stdio MCP 服务」。将上面 `sdk` 的绝对路径交给 `command`，将 `host` 的绝对路径作为 `args` 数组的唯一元素。T3 的 `t3_mcp_server_update` 接受这两个字段。[Claude Code 本地 stdio 配置](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server)
 
 | 环境变量 | 设置位置 | 默认行为 |
 | --- | --- | --- |

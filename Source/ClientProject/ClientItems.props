@@ -1,0 +1,40 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);CLIENT</DefineConstants>
+    <BuildTarget>Client</BuildTarget>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <Import Project="..\BuildData.props" />
+
+  <!-- Keep shared sources in the SharedProject node in VS Code Solution Explorer. -->
+  <ImportGroup>
+    <Import Project="..\SharedProject\$(PlatformName)SharedProject.projitems" Label="Shared" />
+  </ImportGroup>
+  <Import Project="..\SharedProject\SharedItems.props" />
+
+  <ItemGroup>
+    <Compile Include="..\HostProject\HostSource\Catalog.cs" Link="Catalog.cs" />
+    <None Remove="*.csproj;*.props" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <RootNamespace>BarotraumaMCP</RootNamespace>
+    <AssemblyName>$(ModName)$(BuildTarget)</AssemblyName>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <Target Name="CopyFiles" AfterTargets="Build">
+    <ItemGroup>
+      <FilesToCopy Include="$(TargetDir)$(TargetName).dll" />
+      <FilesToCopy Include="$(TargetDir)$(TargetName).deps.json" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(FilesToCopy)" DestinationFolder="$(PluginDeployDir)" />
+  </Target>
+
+  <Import Project="..\CopyOtherFiles.props" />
+</Project>

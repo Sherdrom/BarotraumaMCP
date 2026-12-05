@@ -1,0 +1,45 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "OSXSolution", "OSXSolution", "{89C407D5-901F-411F-A653-5BD343A0A0BA}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MacClient", "ClientProject\MacClient.csproj", "{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}"
+EndProject
+Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "SharedProject", "SharedProject\MacSharedProject.shproj", "{2C73334F-8FE8-4DD5-B6D9-08B1FC0310B8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BarotraumaMCPHost", "HostProject\BarotraumaMCPHost.csproj", "{ED565290-928B-4269-9C82-E2EBE69907FC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Smoke", "Tests\Smoke.csproj", "{00F2A333-0C35-4018-A616-86AF085FA5F1}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624}.Release|Any CPU.Build.0 = Release|Any CPU
+		{ED565290-928B-4269-9C82-E2EBE69907FC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{ED565290-928B-4269-9C82-E2EBE69907FC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{ED565290-928B-4269-9C82-E2EBE69907FC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{ED565290-928B-4269-9C82-E2EBE69907FC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{00F2A333-0C35-4018-A616-86AF085FA5F1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{00F2A333-0C35-4018-A616-86AF085FA5F1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{00F2A333-0C35-4018-A616-86AF085FA5F1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{00F2A333-0C35-4018-A616-86AF085FA5F1}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{07F92A9C-FB85-45E9-AE74-AF6A2A36D624} = {89C407D5-901F-411F-A653-5BD343A0A0BA}
+		{2C73334F-8FE8-4DD5-B6D9-08B1FC0310B8} = {89C407D5-901F-411F-A653-5BD343A0A0BA}
+	EndGlobalSection
+	GlobalSection(SharedMSBuildProjectFiles) = preSolution
+		SharedProject\MacSharedProject.projitems*{07f92a9c-fb85-45e9-ae74-af6a2a36d624}*SharedItemsImports = 5
+		SharedProject\MacSharedProject.projitems*{2c73334f-8fe8-4dd5-b6d9-08b1fc0310b8}*SharedItemsImports = 13
+	EndGlobalSection
+EndGlobal
