@@ -110,6 +110,7 @@ public sealed class Plugin : IBarotraumaPlugin
         "capture_screenshot" => Screenshot.Capture(a, workspace),
         "inspect_ui" => ui.Inspect(a),
         "click_ui" => ui.Click(a),
+        "set_ui_text" => ui.SetText(a),
 #endif
         "pause_game" => Time.Pause(a),
         "step_frames" => Time.Step(a),

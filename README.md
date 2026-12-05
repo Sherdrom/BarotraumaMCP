@@ -145,15 +145,15 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 ## 双端路由说明
 
-除离线工具 `build_mod` 外，其余 28 个工具均支持可选参数 `target: "client" | "server"`（默认 `"client"`）：
+除离线工具 `build_mod` 外，其余 29 个工具均支持可选参数 `target: "client" | "server"`（默认 `"client"`）：
 
-- `target: "client"`：操作本地图形客户端（端口 `27095`），支持全部 29 个工具。
-- `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 4 个工具（`capture_screenshot`、`inspect_ui`、`click_ui`、`control_character`）会直接返回 `409`。
+- `target: "client"`：操作本地图形客户端（端口 `27095`），支持全部 30 个工具。
+- `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 5 个工具（`capture_screenshot`、`inspect_ui`、`click_ui`、`set_ui_text`、`control_character`）会直接返回 `409`。
 - `spawn_item` 保留了原有的 `target: "player_hand" | "player_inventory" | "world"` 兼容写法；当需要用 `target` 指定 `"client" | "server"` 路由时，使用 `placement` 或 `containerEntityId` 指定物品落点。
 
 ---
 
-## 工具一览（共 29 个）
+## 工具一览（共 30 个）
 
 ### 进程、构建与热重载
 
@@ -186,8 +186,8 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | --- | --- |
 | `start_sub_test` | 客户端开启单人 `TestMode`，服务端在大厅请求启动 `Sandbox` 回合（`submarine` 默认 `Dugong`） |
 | `end_round` | 客户端退回主菜单（战役仅在友好前哨站走原版保存退出），服务端执行原生 `EndGame` 回到大厅 |
-| `spawn_item` | 刷出物品到 `placement`/`target`（`player_hand`/`player_inventory`/`world`）、世界坐标 `x/y`，或直接装入 `containerEntityId` 兼容槽位（失败自动清理并返回 `409`）；支持 `condition`（0–100%）与 `quality`（0–3） |
-| `spawn_character` | 按 `species` 与绝对坐标 `x/y`（或玩家偏移 `offset_x/offset_y`，默认 `150/0`）刷出角色，可选 `team`（`None`/`FriendlyNPC`/`Team1`） |
+| `spawn_item` | 刷出物品到 `placement`/`target`（`player_hand`/`player_inventory`/`world`，服务端或指定 NPC 可传 `characterId`）、世界坐标 `x/y`，或直接装入 `containerEntityId` 兼容槽位（失败自动清理并返回 `409`）；支持 `condition`（0–100%）与 `quality`（0–3） |
+| `spawn_character` | 按 `species` 与绝对坐标 `x/y`，或相对角色（默认当前玩家，服务端或指定 NPC 可传 `characterId`）偏移 `offset_x/offset_y`（默认 `150/0`）刷出角色，可选 `team`（`None`/`FriendlyNPC`/`Team1`） |
 | `set_character_state` | 修改角色状态（服务端需传 `characterId`，客户端默认当前玩家）：可组合 `heal_all: true`、`afflictions: [{"identifier":"burn","strength":12}]`、跨舱世界坐标 `teleport: {"x":10,"y":5}` |
 | `cleanup_entities` | 在同一回合内快速复位现场：可组合 `ids: [...]` 删除实体、`remove_dead: true` 清理死亡 NPC、`repair_submarine: true` 修复主潜艇墙体与设备并抽干积水 |
 
@@ -206,8 +206,9 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | 工具 | 说明 |
 | --- | --- |
 | `capture_screenshot` | 在下一次 Draw 末尾捕获原生帧并零依赖编码为 PNG（支持 `crop: {x,y,width,height}`、`max_side` 1–2560，默认 1280，可选 `save_path` 保存到本模组或系统临时目录） |
-| `inspect_ui` | 检查当前屏幕、弹窗与 HUD 控件树（类型、文本、像素框、`overflowsParent`、`nodeId`、`clickable`），支持 `query`/`max_depth`/`max_nodes`/`only_visible` |
+| `inspect_ui` | 检查当前屏幕、弹窗与 HUD 控件树（类型、文本、像素框、`overflowsParent`、`nodeId`、`clickable`、`editable`），支持 `query`/`max_depth`/`max_nodes`/`only_visible` |
 | `click_ui` | 按 `nodeId` 或唯一匹配的 `query` 激活实时 `GUIButton` 或切换 `GUITickBox`（多匹配时返回候选列表） |
+| `set_ui_text` | 按 `nodeId` 或唯一匹配的 `query` 向实时可编辑 `GUITextBox` 写入 `text`（支持空串清空、多匹配返回候选、密码框脱敏回显），可选 `submit: true` 触发回车提交 |
 
 ---
 

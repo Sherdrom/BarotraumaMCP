@@ -64,7 +64,7 @@ internal sealed class Telemetry
         string action = a.Text("action");
         if (action == "start")
         {
-            Simulation.RequireWorld();
+            Simulation.RequireRoundScreen();
             if (hooks == null)
             {
                 Reset();
@@ -98,7 +98,7 @@ internal sealed class Telemetry
         collections = [0, 0, 0];
     }
 
-    internal void Check() { if (hooks != null && (session != GameMain.GameSession || !Simulation.InWorld)) Stop(); }
+    internal void Check() { if (hooks != null && (session != GameMain.GameSession || !Simulation.InRoundScreen)) Stop(); }
     internal void Stop()
     {
         if (hooks == null) return;

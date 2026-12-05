@@ -5,6 +5,7 @@ namespace BarotraumaMCP;
 internal static class Catalog
 {
     private static readonly object Text = new { type = "string", minLength = 1 };
+    private static readonly object AnyText = new { type = "string", minLength = 0 };
     private static readonly object Bool = new { type = "boolean" };
     private static readonly object Number = new { type = "number" };
     private static readonly object Id = Int(0, 65535), Node = Int(1, int.MaxValue), Slot = Int(0, 11), Duration = Int(16, 5000), Shots = Int(1, 65535);
@@ -21,7 +22,7 @@ internal static class Catalog
         new { type = "object", properties, required, additionalProperties = false, oneOf,
             allOf = conflicts.Select(keys => new { not = new { required = keys } }).ToArray() };
 
-    internal static bool ClientOnly(string name) => name is "capture_screenshot" or "inspect_ui" or "click_ui" or "control_character";
+    internal static bool ClientOnly(string name) => name is "capture_screenshot" or "inspect_ui" or "click_ui" or "set_ui_text" or "control_character";
 
     internal static bool ServerTarget(JsonElement args) => args.TryGetProperty("target", out var value) && value.ValueEquals("server");
 
@@ -61,6 +62,10 @@ internal static class Catalog
         Tool("inspect_ui", "Inspect active screen, dialogs and HUD controls with pixel bounds and parent overflow.", new { query = Text, max_depth = Int(0, 24), max_nodes = Int(1, 500), only_visible = Bool }),
         Describe("click_ui", "Activate a live button or tick box by snapshot ID or unique text/type.", Forms(new { nodeId = Node, query = Text }, [],
             [Schema(new { nodeId = Node }, "nodeId"), Schema(new { query = Text }, "query")], ["nodeId", "query"])),
+        Describe("set_ui_text", "Set text in a live GUITextBox by snapshot ID or unique text/type, optionally pressing Enter (submit).", Forms(
+            new { nodeId = Node, query = Text, text = AnyText, submit = Bool }, ["text"],
+            [Schema(new { nodeId = Node, text = AnyText, submit = Bool }, "nodeId", "text"),
+             Schema(new { query = Text, text = AnyText, submit = Bool }, "query", "text")], ["nodeId", "query"])),
         Tool("pause_game", "Freeze or resume world updates and keep the selected plugin responsive.", new { paused = Bool }, "paused"),
         Tool("step_frames", "Advance 1..60 fixed world updates while test-paused. Waits for completion.", new { frames = Int(1, 60) }),
         Describe("control_character", "Aim or shoot at world coordinates or an entity, reload, equip quick slot 0..9 or hand 10 (right)/11 (left), or release input.", Forms(
@@ -77,11 +82,11 @@ internal static class Catalog
         Tool("start_sub_test", "Start client TestMode or request a server Sandbox round (default Dugong).", new { submarine = Text }),
         Tool("end_round", "Return to the server lobby or client main menu. The client uses its native campaign save path.", new { }),
         Tool("run_console_command", "Execute a native console command and read its immediate output.", new { command = Text }, "command"),
-        Tool("spawn_item", "Spawn in world coordinates, in player hands/inventory, or in containerEntityId. Use placement for destination when target selects client/server. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), placement = Choice("player_hand", "player_inventory", "world"), containerEntityId = Id, x = Number, y = Number, condition = new { type = "number", minimum = 0, maximum = 100 }, quality = Int(0, 3) }, "identifier"),
+        Tool("spawn_item", "Spawn in world coordinates, in a character's hands/inventory (default controlled player; supply characterId on server or for NPCs), or in containerEntityId. Use placement for destination when target selects client/server. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), placement = Choice("player_hand", "player_inventory", "world"), characterId = Id, containerEntityId = Id, x = Number, y = Number, condition = new { type = "number", minimum = 0, maximum = 100 }, quality = Int(0, 3) }, "identifier"),
         Tool("set_character_state", "Heal, apply afflictions or teleport a character in world coordinates. Server requires characterId.", new { characterId = Id, heal_all = Bool, teleport = Point,
             afflictions = new { type = "array", items = Schema(new { identifier = Text, strength = new { type = "number", minimum = 0, maximum = (double)float.MaxValue } }, "identifier", "strength"), minItems = 1 } }),
         Tool("cleanup_entities", "Queue entities for removal, clear dead NPCs or repair and drain the main submarine.", new { ids = new { type = "array", items = Id, minItems = 1 }, remove_dead = Bool, repair_submarine = Bool }),
-        Tool("spawn_character", "Spawn a character at world x/y or at an offset from the player (default 150,0).", new { species = Text, x = Number, y = Number, offset_x = Number, offset_y = Number, team = Choice("FriendlyNPC", "None", "Team1") }, "species"),
+        Tool("spawn_character", "Spawn a character at world x/y or at an offset from a character (default controlled player, or characterId on server/for NPCs; default offset 150,0).", new { species = Text, characterId = Id, x = Number, y = Number, offset_x = Number, offset_y = Number, team = Choice("FriendlyNPC", "None", "Team1") }, "species"),
         Tool("plugin_unload", "Unload an enabled native plugin at the client menu or server lobby and check its collectible context.", new { mod = Text }, "mod"),
         Tool("plugin_load", "Load and finalize an enabled native plugin at the client menu or server lobby and read diagnostics.", new { mod = Text }, "mod")
     ];
@@ -103,8 +108,12 @@ internal static class Catalog
             throw new ArgumentException("Supply heal_all, teleport or afflictions.");
         if (name == "cleanup_entities" && !Has("ids") && !args.Flag("remove_dead") && !args.Flag("repair_submarine"))
             throw new ArgumentException("Supply ids, remove_dead or repair_submarine.");
-        if (name == "spawn_item" && (Has("target") && Has("placement") || Has("containerEntityId") && (Has("target") || Has("placement") || Has("x") || Has("y"))))
+        if (name == "spawn_item" && (Has("target") && Has("placement") ||
+            Has("containerEntityId") && (Has("target") || Has("placement") || Has("characterId") || Has("x") || Has("y")) ||
+            Has("characterId") && (Has("x") || Has("y"))))
             throw new ArgumentException("Specify a single item destination.");
+        if (name == "spawn_character" && Has("characterId") && (Has("x") || Has("y")))
+            throw new ArgumentException("Specify either world coordinates or characterId.");
     }
 
     private static void ValidateValue(JsonElement v, JsonElement spec, string key)
@@ -113,7 +122,8 @@ internal static class Catalog
         bool valid = type.GetString() switch
         {
             "boolean" => v.ValueKind is JsonValueKind.True or JsonValueKind.False,
-            "string" => v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()),
+            "string" => v.ValueKind == JsonValueKind.String &&
+                (spec.TryGetProperty("minLength", out var minLen) && minLen.GetInt32() == 0 || !string.IsNullOrWhiteSpace(v.GetString())),
             "array" => v.ValueKind == JsonValueKind.Array && v.GetArrayLength() >= spec.GetProperty("minItems").GetInt32(),
             "object" => v.ValueKind == JsonValueKind.Object,
             "integer" => v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out _),

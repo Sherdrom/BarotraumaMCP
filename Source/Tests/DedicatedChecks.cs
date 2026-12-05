@@ -191,6 +191,7 @@ internal static class DedicatedChecks
             await rpc.Fails("capture_screenshot", server, "409");
             await rpc.Fails("inspect_ui", server, "409");
             await rpc.Fails("click_ui", new { target = "server", nodeId = 1 }, "409");
+            await rpc.Fails("set_ui_text", new { target = "server", nodeId = 1, text = "127.0.0.1" }, "409");
             await rpc.Fails("control_character", new { target = "server", action = "clear" }, "409");
             using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await http.PostAsync($"http://127.0.0.1:{port}/tools/capture_screenshot", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
@@ -251,6 +252,23 @@ internal static class DedicatedChecks
         Program.Check((await rpc.Value("get_perf_stats", server)).GetProperty("items").GetInt32() == perf.GetProperty("items").GetInt32(), "rejected container insertion removed temporary item");
         var actor = await rpc.Value("spawn_character", new { target = "server", species = "human", x, y });
         int characterId = actor.GetProperty("id").GetInt32();
+        var actorPos = actor.GetProperty("position");
+        var handItem = await rpc.Value("spawn_item", new { target = "server", identifier = "wrench", characterId, placement = "player_hand" });
+        int handItemId = handItem.GetProperty("id").GetInt32();
+        var invItem = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", characterId });
+        int invItemId = invItem.GetProperty("id").GetInt32();
+        var floorItem = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", characterId, placement = "world" });
+        int floorItemId = floorItem.GetProperty("id").GetInt32();
+        Program.Check(handItem.GetProperty("container").GetInt32() == characterId &&
+            invItem.GetProperty("container").GetInt32() == characterId &&
+            floorItem.GetProperty("container").ValueKind == JsonValueKind.Null &&
+            Math.Abs(floorItem.GetProperty("position").GetProperty("x").GetSingle() - actorPos.GetProperty("x").GetSingle()) < 2,
+            "server spawn_item supports characterId for hand, inventory and world placement");
+        var buddy = await rpc.Value("spawn_character", new { target = "server", species = "human", characterId, offset_x = 40, offset_y = -10 });
+        int buddyId = buddy.GetProperty("id").GetInt32();
+        Program.Check(Math.Abs(buddy.GetProperty("position").GetProperty("x").GetSingle() - (actorPos.GetProperty("x").GetSingle() + 40)) < 2 &&
+            Math.Abs(buddy.GetProperty("position").GetProperty("y").GetSingle() - (actorPos.GetProperty("y").GetSingle() - 10)) < 2,
+            "server spawn_character supports offset from characterId");
         var destination = rooms[1].GetProperty("position");
         var state = await rpc.Value("set_character_state", new { target = "server", characterId, teleport = destination, afflictions = new[] { new { identifier = "burn", strength = 12 } } });
         Program.Check(state.GetProperty("afflictions").ToString().Contains("burn") && state.GetProperty("hull").GetInt32() == rooms[1].GetProperty("id").GetInt32() &&
@@ -262,7 +280,7 @@ internal static class DedicatedChecks
         Program.Check(step.GetProperty("frames").GetInt32() == 3 && Math.Abs(step.GetProperty("roundTime").GetDouble() - paused.GetProperty("roundTime").GetDouble() - 3 / 60.0) < 0.002, "dedicated pause and three fixed world updates");
         await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
         await rpc.Value("run_console_command", new { target = "server", command = "smokedamage " + characterId });
-        var cleanup = await rpc.Value("cleanup_entities", new { target = "server", ids = new[] { boxId }, remove_dead = true, repair_submarine = true });
+        var cleanup = await rpc.Value("cleanup_entities", new { target = "server", ids = new[] { boxId, handItemId, invItemId, floorItemId, buddyId }, remove_dead = true, repair_submarine = true });
         Program.Check(cleanup.GetProperty("queuedIds").EnumerateArray().Any(id => id.GetInt32() == characterId) &&
             cleanup.GetProperty("repairedSections").GetInt32() > 0 && cleanup.GetProperty("repairedDevices").GetInt32() > 0 &&
             cleanup.GetProperty("drainedHulls").GetInt32() > 0, "dedicated cleanup found corpse, repaired broken wall and equipment, drained water");

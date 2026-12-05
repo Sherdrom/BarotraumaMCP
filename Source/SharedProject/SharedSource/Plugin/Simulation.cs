@@ -7,18 +7,28 @@ namespace BarotraumaMCP;
 
 internal sealed class Simulation
 {
+    internal static bool InRoundScreen =>
+        GameMain.GameSession is { IsRunning: true, RoundEnding: false }
+        && Screen.Selected is GameScreen;
     internal static bool InWorld =>
 #if CLIENT
         GameMain.IsSingleplayer &&
 #endif
-        GameMain.GameSession is { IsRunning: true, RoundEnding: false }
-        && Screen.Selected is GameScreen;
+        InRoundScreen;
     internal static void RequireWorld()
     {
 #if CLIENT
         if (!InWorld) throw new ApiError(409, "Requires a running single-player round on the game screen.");
 #else
         if (!InWorld) throw new ApiError(409, "Requires a running server round.");
+#endif
+    }
+    internal static void RequireRoundScreen()
+    {
+#if CLIENT
+        if (!InRoundScreen) throw new ApiError(409, "Requires a running round on the game screen.");
+#else
+        if (!InRoundScreen) throw new ApiError(409, "Requires a running server round.");
 #endif
     }
 

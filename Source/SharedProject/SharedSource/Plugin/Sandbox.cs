@@ -9,15 +9,15 @@ internal static class Sandbox
 {
     internal static object Execute(string tool, JsonElement a, ConsoleLog log)
     {
-#if CLIENT
-        if (!GameMain.IsSingleplayer) throw new ApiError(409, "Sandbox tools require single-player.");
-#endif
         if (tool == "run_console_command")
         {
             long cursor = log.Latest;
             ConsoleLog.Command(a.Text("command"));
             return log.Slice(cursor);
         }
+#if CLIENT
+        if (!GameMain.IsSingleplayer) throw new ApiError(409, "Sandbox tools require single-player.");
+#endif
         if (tool == "start_sub_test")
         {
             if (!Plugin.AtMenu) throw new ApiError(409, "Return to the main menu before starting a test round.");
@@ -54,14 +54,20 @@ internal static class Sandbox
         if (tool == "set_component_field") return Inspect.SetField(a);
         if (tool == "set_character_state") return Scene.CharacterState(a);
         if (tool == "cleanup_entities") return Scene.Cleanup(a);
-        var player = Character.Controlled;
-        Item? container = null;
-        if (a.TryGetProperty("containerEntityId", out var containerId))
-            container = Entity.FindEntityByID(containerId.GetUInt16()) as Item ?? throw new ApiError(404, "Container item not found.");
+        bool hasActor = a.TryGetProperty("characterId", out var actorId);
+        var actor = hasActor
+            ? (Entity.FindEntityByID(actorId.GetUInt16()) is Character { Removed: false } found ? found : throw new ApiError(404, "Character not found."))
+            : Character.Controlled;
+        Item? container = a.TryGetProperty("containerEntityId", out var containerId)
+            ? (Entity.FindEntityByID(containerId.GetUInt16()) is Item { Removed: false } box ? box : throw new ApiError(404, "Container item not found."))
+            : null;
         bool hasCoords = a.TryGetProperty("x", out _);
         if (hasCoords != a.TryGetProperty("y", out _)) throw new ArgumentException("Supply x and y together.");
-        if (!hasCoords && player == null && container == null) throw new ApiError(409, "No controlled character. Supply world coordinates or a container.");
-        var position = hasCoords ? new Vector2(a.Number("x", 0), a.Number("y", 0)) : container?.WorldPosition ?? player!.WorldPosition;
+        if (!hasCoords && actor == null && container == null)
+            throw new ApiError(409, tool == "spawn_character"
+                ? "No controlled character. Supply characterId or world coordinates."
+                : "No controlled character. Supply characterId, world coordinates or a container.");
+        var position = hasCoords ? new Vector2(a.Number("x", 0), a.Number("y", 0)) : container?.WorldPosition ?? actor!.WorldPosition;
         if (tool == "spawn_character")
         {
             if (!hasCoords) position += new Vector2(a.Number("offset_x", 150), a.Number("offset_y", 0));
@@ -75,10 +81,10 @@ internal static class Sandbox
         }
         string identifier = a.Text("identifier"), target = a.Text("placement", a.Text("target", "player_inventory"));
 #if SERVER
-        if (!a.TryGetProperty("placement", out _) && !a.TryGetProperty("target", out _)) target = "world";
+        if (!a.TryGetProperty("placement", out _) && !a.TryGetProperty("target", out _) && !hasActor) target = "world";
 #endif
         if (target is not ("player_hand" or "player_inventory" or "world")) throw new ArgumentException("Unknown item target.");
-        if (container == null && target != "world" && player?.Inventory == null) throw new ApiError(409, "No player inventory.");
+        if (container == null && target != "world" && actor?.Inventory == null) throw new ApiError(409, "No character inventory.");
         var prefab = ItemPrefab.Prefabs.Find(p => p.Identifier == identifier) ?? throw new ApiError(404, "Unknown item prefab.");
         float condition = a.Number("condition", 100);
         if (condition is < 0 or > 100) throw new ArgumentException("condition is a percentage from 0 to 100.");
@@ -91,13 +97,13 @@ internal static class Sandbox
             item.Condition = item.MaxCondition * (condition / 100);
             if (container != null)
             {
-                if (!container.GetComponents<ItemContainer>().Any(c => c.Inventory.TryPutItem(item, player, createNetworkEvent: false)))
+                if (!container.GetComponents<ItemContainer>().Any(c => c.Inventory.TryPutItem(item, actor, createNetworkEvent: false)))
                     throw new ApiError(409, "No compatible free slot in the target item.");
             }
             else if (target != "world")
             {
                 var slots = target == "player_hand" ? item.AllowedSlots.Where(s => (s & CharacterInventory.HandSlots) != 0) : CharacterInventory.AnySlot;
-                if (!player!.Inventory.TryPutItem(item, player, slots) || (target == "player_hand" && !player.HeldItems.Contains(item)))
+                if (!actor!.Inventory.TryPutItem(item, actor, slots, createNetworkEvent: false) || (target == "player_hand" && !actor.HeldItems.Contains(item)))
                     throw new ApiError(409, "No compatible free slot.");
             }
 #if SERVER

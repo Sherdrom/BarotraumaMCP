@@ -41,7 +41,7 @@ internal static class PhaseTwo
         Fails("pause_game", new { paused = true }, "single-player");
         Fails("step_frames", new { }, "single-player");
         Fails("control_character", new { action = "shoot" }, "single-player");
-        Fails("combat_metrics", new { action = "start" }, "single-player");
+        Fails("combat_metrics", new { action = "start" }, "running round");
         var perf = Call("get_perf_stats");
         Program.Check(perf.GetProperty("lastUpdateMs").GetDouble() > 0 && perf.GetProperty("maxUpdateMs").GetDouble() >= perf.GetProperty("lastUpdateMs").GetDouble()
             && perf.GetProperty("managedBytes").GetInt64() > 0 && perf.GetProperty("gcCollections").GetArrayLength() == 3 &&
@@ -64,7 +64,16 @@ internal static class PhaseTwo
         {
             Fails("pause_game", new { paused = true }, "single-player");
             Fails("control_character", new { action = "aim", targetEntityId = 2 }, "single-player");
-            Fails("combat_metrics", new { action = "start" }, "single-player");
+            Fails("cleanup_entities", new { remove_dead = true }, "single-player");
+            Program.Check(Call("combat_metrics", new { action = "start" }).GetProperty("active").GetBoolean(), "combat_metrics runs on multiplayer client");
+            tick();
+            Program.Check(Call("combat_metrics", new { action = "read" }).GetProperty("active").GetBoolean(), "combat_metrics stays active on multiplayer client");
+            Program.Check(!Call("combat_metrics", new { action = "stop" }).GetProperty("active").GetBoolean(), "combat_metrics stops cleanly on multiplayer client");
+            // In headless Smoke, Bare<GameClient> has null networking internals; assert run_console_command reaches DebugConsole instead of hitting the 409 single-player gate.
+            var mpConsole = rpc.Call("run_console_command", new { command = "mcp_mp_console_probe" });
+            pump(mpConsole);
+            string mpConsoleText = mpConsole.Result.GetProperty("content")[0].GetProperty("text").GetString()!;
+            Program.Check(!mpConsoleText.Contains("single-player", StringComparison.OrdinalIgnoreCase), "run_console_command bypasses single-player gate on multiplayer client");
         }
         finally { GameMain.Client = null; }
         var actor = Bare<Character>();
@@ -257,6 +266,29 @@ internal static class PhaseTwo
             int fresh = call("inspect_ui", new { query = "GUIButton" }).GetProperty("nodes")[0].GetProperty("nodeId").GetInt32();
             frame.RemoveChild(button);
             fails("click_ui", new { nodeId = fresh }, "detached");
+            var ipBox = new GUITextBox(new RectTransform(new Point(110, 22), frame.RectTransform, isFixedSize: true), "", style: null);
+            int textChanges = 0;
+            ipBox.OnTextChanged += (_, _) => { textChanges++; return true; };
+            var boxNodes = call("inspect_ui", new { query = "GUITextBox" }).GetProperty("nodes");
+            int boxId = boxNodes[0].GetProperty("nodeId").GetInt32();
+            var typed = call("set_ui_text", new { nodeId = boxId, text = "127.0.0.1:27015" });
+            Program.Check(boxNodes[0].GetProperty("editable").GetBoolean() && typed.GetProperty("handled").GetBoolean() &&
+                typed.GetProperty("text").ValueEquals("127.0.0.1:27015") && ipBox.Text == "127.0.0.1:27015" && textChanges == 1,
+                "set_ui_text updates GUITextBox and invokes OnTextChanged");
+            Program.Check(call("set_ui_text", new { nodeId = boxId, text = "" }).GetProperty("text").ValueEquals("") && ipBox.Text == "",
+                "set_ui_text supports clearing text with empty string");
+            ipBox.Readonly = true; fails("set_ui_text", new { nodeId = boxId, text = "x" }, "readonly"); ipBox.Readonly = false;
+            var pwdBox = new GUITextBox(new RectTransform(new Point(110, 22), frame.RectTransform, isFixedSize: true), "", style: null) { Censor = true };
+            int submits = 0;
+            pwdBox.OnEnterPressed = (_, value) => { submits++; return value == "s3cr3t"; };
+            var ambiguousBox = rpc.Call("set_ui_text", new { query = "GUITextBox", text = "nope" }); pump(ambiguousBox);
+            Program.Check(ambiguousBox.Result.GetProperty("isError").GetBoolean() && JsonDocument.Parse(ambiguousBox.Result.GetProperty("content")[0].GetProperty("text").GetString()!)
+                .RootElement.GetProperty("candidates").GetArrayLength() == 2 && submits == 0, "ambiguous set_ui_text returns candidates");
+            ipBox.Visible = false;
+            var submitted = call("set_ui_text", new { query = "GUITextBox", text = "s3cr3t", submit = true });
+            Program.Check(submitted.GetProperty("submitted").GetBoolean() && submitted.GetProperty("censored").GetBoolean() &&
+                submitted.GetProperty("text").ValueEquals("•••") && pwdBox.Text == "s3cr3t" && submits == 1,
+                "set_ui_text submits password box and masks censored text in reply");
             return new(button);
         }
         finally { GUIMessageBox.MessageBoxes.Remove(frame); }
