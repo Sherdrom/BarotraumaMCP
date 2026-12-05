@@ -10,6 +10,7 @@ internal static class Catalog
     private static readonly object Number = new { type = "number" };
     private static readonly object Id = Int(0, 65535), Node = Int(1, int.MaxValue), Slot = Int(0, 11), Duration = Int(16, 5000), Shots = Int(1, 65535);
     private static readonly object Index = Int(0, int.MaxValue), Padding = Int(0, 200);
+    private static readonly object Percent = new { type = "number", minimum = 0, maximum = 100 };
     private static readonly object Progress = new { type = "number", minimum = 0, maximum = 1 };
     private static readonly object Zoom = new { type = "number", minimum = 0.25, maximum = 4 };
     private static readonly object Direction = Choice("left", "right", "up", "down"), UseMode = Choice("use", "select", "deselect");
@@ -68,13 +69,13 @@ internal static class Catalog
         Tool("launch_game", "Launch the local client or dedicated server. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
         Tool("stop_game", "Request normal application termination and confirm exit.", new { }),
         Tool("read_crash_logs", "Read the newest crashreport logs, bounded per file.", new { limit = Int(1, 10), max_chars = Int(1, 65536) }),
-        Tool("build_mod", "Build a project in a trusted LocalMods folder. Specify project if multiple projects exist.", new { mod = Text, project = Text, configuration = Choice("Debug", "Release") }, "mod"),
+        Tool("build_mod", "Build a .csproj, .sln or .slnf in a trusted LocalMods folder. Without project, exactly one .csproj is required.", new { mod = Text, project = Text, configuration = Choice("Debug", "Release") }, "mod"),
         Tool("reload_mod", "At the client menu or server lobby unload the plugin, build (default true) and load again. Ending rounds and cold restart are opt-in.", new { mod = Text, build = Bool, project = Text, end_round_first = Bool, fallback_restart = Bool }, "mod"),
-        Tool("get_console_logs", "Read console entries after since. Continue with the returned seq.", new { since = new { type = "integer", minimum = 0 }, level = Choice("all", "warning", "error"), limit = Int(1, 200) }),
+        Tool("get_console_logs", "Read console entries after since. Warnings and errors have independent retention from info. query matches text case-insensitively. Continue with the returned seq.", new { since = new { type = "integer", minimum = 0 }, level = Choice("all", "warning", "error"), query = Text, limit = Int(1, 200) }),
         Tool("list_mods", "List enabled packages in load order and native C# plugins.", new { }),
         Tool("list_harmony_patches", "Find patched methods, owners and execution ordering.", new { conflicts_only = Bool, query = Text, limit = Int(1, 200) }),
-        Tool("inspect_prefab", "Inspect the effective prefab by ID or substring.", new { category = Choice("item", "character", "affliction", "talent"), identifier = Text, limit = Int(1, 50) }, "category", "identifier"),
-        Tool("inspect_entity", "Inspect an Item, Character or Hull. Supply id or query.", new { id = Int(0, 65535), query = Text, limit = Int(1, 20) }),
+        Tool("inspect_prefab", "Inspect the effective prefab by ID or substring.", new { category = Choice("item", "character", "affliction", "talent", "structure", "job", "submarine", "event"), identifier = Text, include_xml = Bool, limit = Int(1, 50) }, "category", "identifier"),
+        Tool("inspect_entity", "Inspect an Item, Character or Hull. Supply id or query. Full detail adds health, inventory, wiring or hull hazards.", new { id = Id, query = Text, detail = Choice("summary", "full"), limit = Int(1, 20) }),
         Tool("set_component_field", "Set a public instance member. Supply a bool, integer, float, string or {x,y} vector.", new { entityId = Int(0, 65535), component = Text, field = Text, value = new { } }, "entityId", "component", "field", "value"),
         Describe("capture_screenshot", "Capture a frame, optionally cropped in pixels, cropped to a UI node (padding defaults to 8), or focused on an entity for this draw only.", Forms(
             new { crop = Crop, nodeId = Node, padding = Padding, entityId = Id, zoom = Zoom, max_side = MaxSide, save_path = Text }, [],
@@ -110,12 +111,14 @@ internal static class Catalog
             ["aim", "targetEntityId"], ["duration_ms", "shots"], ["slot", "itemId"])),
         Tool("get_perf_stats", "Read update timings, entity counts and GC statistics. Multiplayer includes native network stats. Clients also report render FPS and particles.", new { }),
         Tool("combat_metrics", "Start, read or stop combat and performance sampling. Reset clears the window.", new { action = Choice("start", "read", "stop"), reset = Bool }, "action"),
-        Tool("start_sub_test", "Start client TestMode or request a server Sandbox round (default Dugong).", new { submarine = Text }),
+        Tool("start_sub_test", "Start a round on Dugong or a named submarine with an optional level seed. Client: test (default) or sandbox. Server: sandbox (default) or mission.", new { submarine = Text, mode = Choice("test", "sandbox", "mission"), level_seed = Text }),
         Tool("end_round", "Return to the server lobby or client main menu. The client uses its native campaign save path.", new { }),
         Tool("run_console_command", "Execute a native console command and read its immediate output.", new { command = Text }, "command"),
-        Tool("spawn_item", "Spawn in world coordinates, in a character's hands/inventory or an empty wearable slot (default controlled player; supply characterId on server or for NPCs), or in containerEntityId. Use placement for destination when target selects client/server. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), placement = Choice("player_hand", "player_inventory", "world", "head", "inner_clothes", "outer_clothes", "card", "bag"), characterId = Id, containerEntityId = Id, x = Number, y = Number, condition = new { type = "number", minimum = 0, maximum = 100 }, quality = Int(0, 3) }, "identifier"),
+        Tool("spawn_item", "Spawn in world coordinates, in a character's hands/inventory or an empty wearable slot (default controlled player; supply characterId on server or for NPCs), or in containerEntityId. Use placement for destination when target selects client/server. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), placement = Choice("player_hand", "player_inventory", "world", "head", "inner_clothes", "outer_clothes", "card", "bag"), characterId = Id, containerEntityId = Id, x = Number, y = Number, condition = Percent, quality = Int(0, 3) }, "identifier"),
         Tool("set_character_state", "Heal, apply afflictions or teleport a character in world coordinates. Server requires characterId.", new { characterId = Id, heal_all = Bool, teleport = Point,
             afflictions = new { type = "array", items = Schema(new { identifier = Text, strength = new { type = "number", minimum = 0, maximum = (double)float.MaxValue } }, "identifier", "strength"), minItems = 1 } }),
+        Tool("set_hull_state", "Set water or oxygen percent, ignite or extinguish fires, or breach a wall. Choose hullId or characterId (client defaults to controlled character). fire_size is the ignition width, default 50.", new { hullId = Id, characterId = Id,
+            water_percent = Percent, oxygen_percent = Percent, fire = Choice("ignite", "extinguish"), fire_size = new { type = "number", minimum = 10, maximum = 200 }, breach = Bool }),
         Tool("cleanup_entities", "Queue entities for removal, clear dead NPCs or repair and drain the main submarine.", new { ids = new { type = "array", items = Id, minItems = 1 }, remove_dead = Bool, repair_submarine = Bool }),
         Tool("spawn_character", "Spawn a character at world x/y or at an offset from a character (default controlled player, or characterId on server/for NPCs; default offset 150,0).", new { species = Text, characterId = Id, x = Number, y = Number, offset_x = Number, offset_y = Number, team = Choice("FriendlyNPC", "None", "Team1") }, "species"),
         Tool("plugin_unload", "Unload an enabled native plugin at the client menu or server lobby and check its collectible context.", new { mod = Text }, "mod"),
@@ -140,6 +143,13 @@ internal static class Catalog
             throw new ArgumentException("Game 409: connect and disconnect require a graphical client.");
         if (name == "multiplayer" && args.TryGetProperty("endpoint", out var endpoint)) _ = ServerAddress(endpoint.GetString()!);
         bool Has(string key) => args.TryGetProperty(key, out _);
+        if (name == "set_hull_state")
+        {
+            if (Has("hullId") && Has("characterId")) throw new ArgumentException("Choose hullId or characterId.");
+            if (Has("fire_size") && args.Text("fire", "") != "ignite") throw new ArgumentException("fire_size requires fire: ignite.");
+            if (!Has("water_percent") && !Has("oxygen_percent") && !Has("fire") && !args.Flag("breach"))
+                throw new ArgumentException("Supply water_percent, oxygen_percent, fire or breach: true.");
+        }
         if (name == "set_character_state" && !args.Flag("heal_all") && !Has("teleport") && !Has("afflictions"))
             throw new ArgumentException("Supply heal_all, teleport or afflictions.");
         if (name == "cleanup_entities" && !Has("ids") && !args.Flag("remove_dead") && !args.Flag("repair_submarine"))

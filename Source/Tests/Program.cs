@@ -110,6 +110,32 @@ internal static class Program
         Check(build.GetProperty("exitCode").GetInt32() == 0 && build.GetProperty("elapsedMs").GetInt64() > 0, "offline build of real plugin project");
         rpc.Fails("build_mod", new { mod = "../Dummy" }, "folder").Wait();
         rpc.Fails("build_mod", new { mod = "Dummy", project = "../escape.csproj" }, "relative path").Wait();
+        File.WriteAllText(Path.Combine(dummy, "Dummy.sln"), """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Dummy", "Dummy.csproj", "{1BBD53C1-E993-4BEE-BABD-80DD206FD950}"
+            EndProject
+            Global
+                GlobalSection(SolutionConfigurationPlatforms) = preSolution
+                    Debug|Any CPU = Debug|Any CPU
+                EndGlobalSection
+                GlobalSection(ProjectConfigurationPlatforms) = postSolution
+                    {1BBD53C1-E993-4BEE-BABD-80DD206FD950}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+                    {1BBD53C1-E993-4BEE-BABD-80DD206FD950}.Debug|Any CPU.Build.0 = Debug|Any CPU
+                EndGlobalSection
+            EndGlobal
+            """);
+        File.WriteAllText(Path.Combine(dummy, "Dummy.slnf"), """{"solution":{"path":"Dummy.sln","projects":["Dummy.csproj"]}}""");
+        foreach (string project in new[] { "Dummy.sln", "Dummy.slnf" })
+        {
+            var dll = Path.Combine(dummy, "bin/Debug/net8.0/Dummy.dll");
+            File.Delete(dll);
+            Check(rpc.Value("build_mod", new { mod = "Dummy", project }).Result.GetProperty("exitCode").GetInt32() == 0 &&
+                File.Exists(dll), "offline build recreates dummy DLL through " + project);
+            rpc.Fails("build_mod", new { mod = "Dummy", project = "../" + project }, "relative path").Wait();
+            File.CreateSymbolicLink(Path.Combine(dummy, "linked-" + project), Path.Combine(dummy, project));
+            rpc.Fails("build_mod", new { mod = "Dummy", project = "linked-" + project }, "symbolic").Wait();
+        }
+        rpc.Fails("build_mod", new { mod = "Dummy", project = "Dummy.cs" }, ".csproj").Wait();
         Directory.CreateSymbolicLink("LocalMods/link", scratch);
         rpc.Fails("build_mod", new { mod = "link" }, "symbolic").Wait();
 
@@ -285,7 +311,7 @@ internal static class Program
             }
             var status = rpc.Value("game_status"); Pump(status);
             Check(status.Result.GetProperty("online").GetBoolean() && status.Result.GetProperty("health").GetProperty("mainMenu").GetBoolean(), "real plugin health through stdio");
-            var history = rpc.Value("get_console_logs", new { limit = 200 }); Pump(history);
+            var history = rpc.Value("get_console_logs", new { limit = 200, query = marker }); Pump(history);
             var early = history.Result.GetProperty("entries").EnumerateArray().Where(e => e.GetProperty("text").GetString()!.StartsWith(marker)).ToArray();
             Check(early.Length == 2 && early[0].GetProperty("text").ValueEquals(marker + "-history") && early[0].GetProperty("level").ValueEquals("warning")
                 && early[1].GetProperty("text").ValueEquals(marker + "-pending") && early[1].GetProperty("level").ValueEquals("error"),
@@ -429,12 +455,27 @@ internal static class Program
         var message = native.GetMethod("NewMessage", BindingFlags.NonPublic | BindingFlags.Static, [typeof(string), typeof(Color), typeof(bool), typeof(bool)])!;
         message.Invoke(null, ["red fixture", Color.Red, false, true]);
         message.Invoke(null, ["yellow fixture", Color.Yellow, false, false]);
-        var red = await rpc.Value("get_console_logs", new { since, level = "error" });
-        var yellow = await rpc.Value("get_console_logs", new { since, level = "warning" });
+        message.Invoke(null, ["yellow other", Color.Yellow, false, false]);
+        message.Invoke(null, ["yellow fixture two", Color.Yellow, false, false]);
+        for (int i = 0; i < 620; i++) message.Invoke(null, ["info flood " + i, Color.White, false, false]);
+        var all = await rpc.Value("get_console_logs", new { since, query = "red fixture" });
+        Check(all.GetProperty("truncated").GetBoolean() && all.GetProperty("entries").GetArrayLength() == 0, "info flood evicts old entries from the full ring");
+        var red = await rpc.Value("get_console_logs", new { since, level = "error", query = "FIXTURE" });
+        var firstPage = await rpc.Value("get_console_logs", new { since, level = "warning", query = "FiXtUrE", limit = 1 });
+        var yellow = await rpc.Value("get_console_logs", new { since = firstPage.GetProperty("seq"), level = "warning", query = "FIXTURE", limit = 1 });
+        Check(firstPage.GetProperty("more").GetBoolean() && !firstPage.GetProperty("truncated").GetBoolean() &&
+            firstPage.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture") &&
+            firstPage.GetProperty("seq").GetInt64() == firstPage.GetProperty("entries")[0].GetProperty("seq").GetInt64() &&
+            !yellow.GetProperty("more").GetBoolean() && yellow.GetProperty("seq").GetInt64() == all.GetProperty("seq").GetInt64(),
+            "reserved warning ring survives 620 info lines, filters and paginates on the global sequence");
         Check(red.GetProperty("entries").GetArrayLength() == 1 && red.GetProperty("entries")[0].GetProperty("text").ValueEquals("red fixture") &&
-            yellow.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture"), "native console capture, severity and cursor");
+            yellow.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture two"), "native console capture, severity and cursor");
         var later = await rpc.Value("get_console_logs", new { since = yellow.GetProperty("seq") });
         Check(later.GetProperty("entries").GetArrayLength() == 0, "incremental log cursor excludes prior entries");
+        for (int i = 0; i < 256; i++) message.Invoke(null, ["warning flood " + i, Color.Yellow, false, false]);
+        var evicted = await rpc.Value("get_console_logs", new { since, level = "error", query = "red fixture" });
+        Check(evicted.GetProperty("truncated").GetBoolean() && evicted.GetProperty("entries").GetArrayLength() == 0,
+            "reserved ring reports severity eviction after 256 newer diagnostics");
         var talent = await rpc.Value("inspect_prefab", new { category = "talent", identifier = "smoketalent" });
         Check(talent[0].GetProperty("package").ValueEquals("Dummy") && talent[0].GetProperty("path").GetString()!.EndsWith("Talent.xml"), "effective native prefab and source");
         Check((await rpc.Value("inspect_entity", new { query = "missing" })).GetArrayLength() == 0, "empty entity search");

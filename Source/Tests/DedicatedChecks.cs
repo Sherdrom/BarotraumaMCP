@@ -129,6 +129,8 @@ internal static class DedicatedChecks
         CopyTree(Path.Combine(root, "bin", Program.Platform), Path.Combine(mod, "bin", Program.Platform));
         string dummy = Directory.CreateDirectory(Path.Combine(dir, "LocalMods/Dummy")).FullName;
         Program.CreateDummy(dummy, game, server: true);
+        File.WriteAllText(Path.Combine(dummy, "Talent.xml"),
+            "<Talents><Talent identifier='smoketalent'/><Override><Talent identifier='bountyhunter' smoke='active'/></Override></Talents>");
         File.WriteAllText(Path.Combine(dummy, "DamageFixture.cs"), """
             using System.Linq;
             using Barotrauma;
@@ -141,6 +143,15 @@ internal static class DedicatedChecks
                     var console = PluginServiceProvider.GetService<IDebugConsole>();
                     console.RegisterCommand("smokeai", "Read fixture NPC AI state.", CommandFlags.None, args =>
                         console.AddWarning("AI enabled=" + ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).AIController.Enabled));
+                    console.RegisterCommand("smokescene", "Read the loaded level and a main submarine hull.", CommandFlags.None, args =>
+                        console.AddWarning("scene " + GameMain.GameSession.GameMode.GetType().Name + " " + Level.Loaded.Seed + " " +
+                            Hull.HullList.First(h => h.Submarine == Submarine.MainSub).ID));
+                    console.RegisterCommand("smokebreach", "Check native wall damage and linked gap.", CommandFlags.None, args =>
+                    {
+                        var wall = (Structure)Entity.FindEntityByID(ushort.Parse(args[0]));
+                        var hull = (Hull)Entity.FindEntityByID(ushort.Parse(args[1]));
+                        console.AddWarning("breached=" + wall.Sections.Any(s => s.damage == wall.MaxHealth && s.gap is { Open: > 0 } && hull.ConnectedGaps.Contains(s.gap)));
+                    });
                     console.RegisterCommand("smokedamage", "Prepare the isolated repair fixture.", CommandFlags.None, args =>
                     {
                         var sub = Submarine.MainSub;
@@ -236,15 +247,32 @@ internal static class DedicatedChecks
     private static async Task Round(HostClient rpc, HttpClient http, int port)
     {
         var server = new { target = "server" };
-        await rpc.Value("start_sub_test", server);
-        var timer = Stopwatch.StartNew();
-        while (true)
+        async Task WaitForRound(bool running)
         {
-            var status = await rpc.Value("game_status", server);
-            if (status.TryGetProperty("health", out var health) && health.GetProperty("inRound").GetBoolean()) break;
-            if (timer.Elapsed.TotalSeconds > 45) throw new TimeoutException("Dedicated round did not start.");
-            await Task.Delay(150);
+            var timer = Stopwatch.StartNew();
+            while (timer.Elapsed.TotalSeconds < 45)
+            {
+                var status = await rpc.Value("game_status", server);
+                if (status.TryGetProperty("health", out var h) && h.GetProperty(running ? "inRound" : "mainMenu").GetBoolean()) return;
+                await Task.Delay(150);
+            }
+            throw new TimeoutException("Dedicated server failed to reach the requested round state.");
         }
+        async Task<string> Probe(string command, string prefix)
+        {
+            var reply = await rpc.Value("run_console_command", new { target = "server", command });
+            string line = reply.GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("text").GetString()!)
+                .Single(s => s.Contains(prefix, StringComparison.Ordinal));
+            return line[line.IndexOf(prefix, StringComparison.Ordinal)..];
+        }
+        async Task<JsonElement> Full(int id) => (await rpc.Value("inspect_entity", new { target = "server", id, detail = "full" }))[0].GetProperty("details");
+        await rpc.Fails("set_hull_state", new { target = "server", fire = "ignite" }, "409");
+        await rpc.Fails("start_sub_test", new { target = "server", mode = "test" }, "single-player");
+        await rpc.Value("start_sub_test", new { target = "server", level_seed = "MCP-phase4" });
+        await WaitForRound(true);
+        string scene = await Probe("smokescene", "scene ");
+        Program.Check(scene.StartsWith("scene GameMode MCP-phase4 "), "default server sandbox loaded the requested level seed");
+        int hullId = int.Parse(scene.Split(' ')[3]);
         var healthNow = (await rpc.Value("game_status", server)).GetProperty("health");
         var clients = await rpc.Value("multiplayer", new { target = "server", action = "clients" });
         Program.Check(healthNow.GetProperty("isMultiplayer").GetBoolean() && healthNow.GetProperty("connected").GetBoolean() &&
@@ -267,6 +295,33 @@ internal static class DedicatedChecks
         var prefab = await rpc.Value("inspect_prefab", new { target = "server", category = "item", identifier = "toolbox" });
         var property = await rpc.Value("set_component_field", new { target = "server", entityId = boxId, component = "ItemContainer", field = "AutoFill", value = false });
         Program.Check(prefab[0].GetProperty("identifier").ValueEquals("toolbox") && !property.GetProperty("newValue").GetBoolean(), "dedicated prefab inspection and writable component property");
+        foreach (var (category, identifier) in new[] { ("job", "captain"), ("structure", "shella0deg"), ("event", "shockjock"),
+            ("character", "human"), ("affliction", "burn"), ("item", "toolbox"), ("submarine", "Dugong"), ("talent", "bountyhunter") })
+        {
+            var row = (await rpc.Value("inspect_prefab", new { target = "server", category, identifier, include_xml = true, limit = 1 }))[0];
+            string? xml = row.GetProperty("xml").GetString();
+            var chain = row.GetProperty("overrides");
+            Program.Check(string.Equals(row.GetProperty("identifier").GetString(), identifier, StringComparison.OrdinalIgnoreCase) &&
+                (category == "submarine" ? xml == null :
+                xml is { Length: > 0 and <= 4000 } && xml[0] == '<') && (category != "character" ||
+                row.GetProperty("xmlTruncated").GetBoolean() && xml!.Length == 4000), "live prefab source XML for " + category);
+            if (category == "talent")
+                Program.Check(chain.GetArrayLength() == 2 && chain[0].GetProperty("package").ValueEquals("Dummy") &&
+                    chain[0].GetProperty("path").GetString()!.EndsWith("Talent.xml") && chain[1].GetProperty("package").ValueEquals("Vanilla") &&
+                    xml!.Contains("smoke=\"active\""), "live override chain identifies effective and original declarations");
+            else Program.Check(chain.GetArrayLength() == 0, "no override chain for " + identifier);
+        }
+        var variant = (await rpc.Value("inspect_prefab", new { target = "server", category = "item", identifier = "weapondroptier1_2", include_xml = true }))[0];
+        var raw = XElement.Parse(variant.GetProperty("xml").GetString()!);
+        Program.Check(raw.Attribute("variantof")?.Value == "weapondroptier1_1" && raw.Element("Body") == null,
+            "variant XML retains its own declaration before inheritance");
+        Program.Check(!prefab[0].TryGetProperty("xml", out _) && !prefab[0].TryGetProperty("xmlTruncated", out _), "prefab XML is opt-in");
+        var panels = await rpc.Value("inspect_entity", new { target = "server", query = "junctionbox", detail = "full", limit = 5 });
+        Program.Check(panels.EnumerateArray().SelectMany(p => p.GetProperty("details").GetProperty("connections").EnumerateArray())
+            .Any(c => c.GetProperty("name").GetString()!.Length > 0 && c.TryGetProperty("isOutput", out _) && c.TryGetProperty("lastSignal", out _) &&
+                c.GetProperty("recipients").EnumerateArray().Any(r => r.GetProperty("itemId").GetInt32() > 0 &&
+                    r.GetProperty("connection").GetString()!.Length > 0 && r.GetProperty("itemName").GetString()!.Length > 0)),
+            "live junction box reports wired recipient item and port");
         var cell = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", containerEntityId = boxId });
         int cellId = cell.GetProperty("id").GetInt32();
         Program.Check(cell.GetProperty("container").GetInt32() == boxId, "server spawned battery inside real toolbox inventory");
@@ -278,6 +333,9 @@ internal static class DedicatedChecks
         var actorPos = actor.GetProperty("position");
         var handItem = await rpc.Value("spawn_item", new { target = "server", identifier = "wrench", characterId, placement = "player_hand" });
         int handItemId = handItem.GetProperty("id").GetInt32();
+        var hand = (await Full(characterId)).GetProperty("heldItems")[0];
+        Program.Check(hand.GetProperty("id").GetInt32() == handItemId && hand.GetProperty("identifier").ValueEquals("wrench") &&
+            hand.GetProperty("name").GetString()!.Length > 0, "full character inspection identifies held wrench");
         var snapshots = await Snapshot(boxId, cellId, characterId, rooms[0].GetProperty("id").GetInt32());
         var net = perf.GetProperty("network");
         Program.Check(net.GetProperty("bufferedEntityEvents").GetInt32() >= 0 && net.GetProperty("clientCount").GetInt32() == 0 &&
@@ -344,6 +402,16 @@ internal static class DedicatedChecks
         var injury = (await Snapshot(characterId))[0].GetProperty("afflictions").GetProperty("burn").GetSingle();
         Program.Check(Math.Abs(injury - state.GetProperty("afflictions").EnumerateArray().Where(f => f.GetProperty("identifier").ValueEquals("burn"))
             .Sum(f => f.GetProperty("strength").GetSingle())) < 0.001, "live character snapshot aggregates native burn strength");
+        var fullActor = await Full(characterId);
+        var wounds = fullActor.GetProperty("afflictions").EnumerateArray().ToArray();
+        Program.Check(wounds.Any(f => f.GetProperty("identifier").ValueEquals("burn") && f.GetProperty("maxStrength").GetSingle() >= f.GetProperty("strength").GetSingle()) &&
+            wounds.Select(f => f.GetProperty("strength").GetSingle()).SequenceEqual(wounds.Select(f => f.GetProperty("strength").GetSingle()).OrderDescending()) &&
+            fullActor.GetProperty("vitality").GetSingle() <= fullActor.GetProperty("maxVitality").GetSingle() &&
+            fullActor.TryGetProperty("oxygen", out _) && fullActor.TryGetProperty("bloodloss", out _) && fullActor.TryGetProperty("stun", out _) &&
+            !fullActor.GetProperty("unconscious").GetBoolean() && fullActor.GetProperty("inventory").EnumerateArray().Any(i =>
+                i.GetProperty("slotType").ValueEquals("Head") && i.GetProperty("identifier").ValueEquals("baseballcap") && i.GetProperty("condition").GetSingle() > 0) &&
+            fullActor.GetProperty("ai").GetProperty("type").ValueEquals("HumanAIController") && fullActor.GetProperty("ai").TryGetProperty("objective", out _) &&
+            fullActor.GetProperty("ai").GetProperty("enabled").GetBoolean(), "live full NPC inspection reads injury, vitals, worn inventory and native AI");
         state = await rpc.Value("set_character_state", new { target = "server", characterId, heal_all = true });
         Program.Check(!state.GetProperty("afflictions").ToString().Contains("burn"), "dedicated heal cleared burn");
         var gun = await rpc.Value("spawn_item", new { target = "server", identifier = "revolver", characterId, placement = "player_hand" });
@@ -361,15 +429,45 @@ internal static class DedicatedChecks
         var metrics = await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
         Program.Check(metrics.GetProperty("shotsFired").GetInt32() >= 1, "server control_character aimed and fired a projectile");
         await rpc.Value("control_character", new { target = "server", action = "clear" });
+        var room = (await rpc.Value("inspect_entity", new { target = "server", id = hullId }))[0];
+        var summary = (await rpc.Value("inspect_entity", new { target = "server", id = hullId, detail = "summary" }))[0];
+        Program.Check(room.GetRawText() == summary.GetRawText() && room.GetProperty("details").EnumerateObject().Count() == 2,
+            "default and explicit summary preserve the original hull fields");
+        await rpc.Value("set_character_state", new { target = "server", characterId = buddyId, teleport = room.GetProperty("position") });
+        await rpc.Fails("set_hull_state", new { target = "server", fire = "extinguish" }, "hullId");
+        var before = await Full(hullId);
+        var changed = await rpc.Value("set_hull_state", new { target = "server", characterId = buddyId, water_percent = 23.5,
+            oxygen_percent = 35, fire = "ignite", fire_size = 60, breach = true });
+        var after = await Full(hullId);
+        int wallId = changed.GetProperty("breachedWallId").GetInt32();
+        Program.Check(changed.GetProperty("hullId").GetInt32() == hullId && after.GetProperty("fireCount").GetInt32() == before.GetProperty("fireCount").GetInt32() + 1 &&
+            after.GetProperty("fires")[0].GetProperty("size").GetProperty("x").GetSingle() == 60 && after.GetProperty("fires")[0].TryGetProperty("position", out _) &&
+            after.GetProperty("gapCount").GetInt32() > before.GetProperty("gapCount").GetInt32() &&
+            after.GetProperty("openGaps").GetInt32() > before.GetProperty("openGaps").GetInt32() && after.TryGetProperty("lethalPressure", out _) &&
+            Math.Abs(after.GetProperty("water").GetSingle() - 23.5) < 0.01 && Math.Abs(after.GetProperty("oxygen").GetSingle() - 35) < 0.01 &&
+            await Probe($"smokebreach {wallId} {hullId}", "breached=") == "breached=True", "live water, oxygen, native fire and fully damaged wall with a linked open gap");
+        var outFire = await rpc.Value("set_hull_state", new { target = "server", hullId, fire = "extinguish" });
+        Program.Check(outFire.GetProperty("fireCount").GetInt32() == 0 && outFire.GetProperty("breachedWallId").ValueKind == JsonValueKind.Null,
+            "extinguish removes all native hull fires");
+        await rpc.Value("set_hull_state", new { target = "server", hullId, fire = "ignite" });
         await rpc.Value("run_console_command", new { target = "server", command = "smokedamage " + characterId });
         var cleanup = await rpc.Value("cleanup_entities", new { target = "server", ids = new[] { boxId, handItemId, invItemId, floorItemId, buddyId, gunId, ammoId }, remove_dead = true, repair_submarine = true });
         Program.Check(cleanup.GetProperty("queuedIds").EnumerateArray().Any(id => id.GetInt32() == characterId) &&
             cleanup.GetProperty("repairedSections").GetInt32() > 0 && cleanup.GetProperty("repairedDevices").GetInt32() > 0 &&
             cleanup.GetProperty("drainedHulls").GetInt32() > 0, "dedicated cleanup found corpse, repaired broken wall and equipment, drained water");
+        var repaired = await Full(hullId);
+        Program.Check(repaired.GetProperty("fireCount").GetInt32() == 0 && repaired.GetProperty("water").GetSingle() == 0 &&
+            repaired.GetProperty("oxygen").GetSingle() == 100 && repaired.GetProperty("openGaps").GetInt32() <= before.GetProperty("openGaps").GetInt32() &&
+            await Probe($"smokebreach {wallId} {hullId}", "breached=") == "breached=False", "repair extinguishes, drains, replenishes oxygen and closes the native breach");
         await rpc.Value("pause_game", new { target = "server", paused = false });
         await Task.Delay(150);
         await rpc.Fails("inspect_entity", new { target = "server", id = cellId }, "404");
         await rpc.Fails("inspect_entity", new { target = "server", id = characterId }, "404");
+        await rpc.Value("end_round", server);
+        await WaitForRound(false);
+        await rpc.Value("start_sub_test", new { target = "server", mode = "mission", level_seed = "MCP-mission" });
+        await WaitForRound(true);
+        Program.Check((await Probe("smokescene", "scene ")).StartsWith("scene CoOpMode MCP-mission "), "dedicated mission mode loads its own requested seed");
         await rpc.Value("end_round", server);
     }
 }

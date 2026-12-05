@@ -75,14 +75,35 @@ internal sealed class HostClient : IDisposable
     {
         var list = await Rpc("tools/list", new { });
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
-        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state cleanup_entities plugin_unload plugin_load";
+        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state set_hull_state cleanup_entities plugin_unload plugin_load";
         const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics interact_ui";
-        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity").Split(' ').Order()), "all 31 dev tool schemas advertised");
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity").Split(' ').Order()), "all 32 dev tool schemas advertised");
         Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
         {
             var schema = t.GetProperty("inputSchema");
             return !schema.TryGetProperty("oneOf", out _) && !schema.TryGetProperty("allOf", out _);
         }), "advertised tool schemas stay flat without top-level oneOf/allOf");
+        JsonElement Properties(string tool) => list.GetProperty("tools").EnumerateArray().Single(t => t.GetProperty("name").ValueEquals(tool))
+            .GetProperty("inputSchema").GetProperty("properties");
+        static bool Choices(JsonElement p, string key, params string[] choices) =>
+            p.GetProperty(key).GetProperty("enum").EnumerateArray().Select(e => e.GetString()).SequenceEqual(choices);
+        static bool Range(JsonElement p, string key, string type, int min, int max)
+        {
+            var field = p.GetProperty(key);
+            return field.GetProperty("type").ValueEquals(type) && field.GetProperty("minimum").GetInt32() == min && field.GetProperty("maximum").GetInt32() == max;
+        }
+        var hull = Properties("set_hull_state");
+        Program.Check(Range(hull, "hullId", "integer", 0, 65535) && Range(hull, "characterId", "integer", 0, 65535) &&
+            Range(hull, "water_percent", "number", 0, 100) && Range(hull, "oxygen_percent", "number", 0, 100) &&
+            Range(hull, "fire_size", "number", 10, 200) && Choices(hull, "fire", "ignite", "extinguish") &&
+            hull.GetProperty("breach").GetProperty("type").ValueEquals("boolean"), "hull schema exposes native state controls and bounds");
+        Program.Check(Choices(Properties("inspect_entity"), "detail", "summary", "full") &&
+            Choices(Properties("inspect_prefab"), "category", "item", "character", "affliction", "talent", "structure", "job", "submarine", "event") &&
+            Properties("inspect_prefab").GetProperty("include_xml").GetProperty("type").ValueEquals("boolean") &&
+            Choices(Properties("start_sub_test"), "mode", "test", "sandbox", "mission") &&
+            Properties("start_sub_test").GetProperty("level_seed").GetProperty("minLength").GetInt32() == 1 &&
+            Properties("get_console_logs").GetProperty("query").GetProperty("minLength").GetInt32() == 1,
+            "inspection, log search and round parameters are present in the public schemas");
         foreach (var tool in list.GetProperty("tools").EnumerateArray())
         {
             if (tool.GetProperty("name").GetString() is "build_mod" or "diff_entity")
@@ -115,6 +136,26 @@ internal sealed class HostClient : IDisposable
         await Fails("spawn_character", new { species = "human", target = "server", characterId = 2, x = 0, y = 0 }, "characterId");
         await Fails("set_character_state", new { characterId = 1, heal_all = false }, "Supply");
         await Fails("set_character_state", new { afflictions = new[] { new { identifier = "burn", strength = -1 } } }, "strength");
+        await Fails("set_hull_state", new { }, "Supply");
+        await Fails("set_hull_state", new { breach = false, hullId = 0 }, "Supply");
+        await Fails("set_hull_state", new { hullId = 1, characterId = 2, breach = true }, "Choose");
+        await Fails("set_hull_state", new { hullId = -1, breach = true }, "hullId");
+        await Fails("set_hull_state", new { characterId = 65536, breach = true }, "characterId");
+        await Fails("set_hull_state", new { water_percent = -0.1 }, "water_percent");
+        await Fails("set_hull_state", new { oxygen_percent = 100.1 }, "oxygen_percent");
+        await Fails("set_hull_state", new { breach = 1 }, "breach");
+        await Fails("set_hull_state", new { fire = "burn" }, "fire");
+        await Fails("set_hull_state", new { fire_size = 50, water_percent = 10 }, "requires");
+        await Fails("set_hull_state", new { fire_size = 50, fire = "extinguish" }, "requires");
+        foreach (double size in new[] { 9.9, 200.1 })
+            await Fails("set_hull_state", new { fire_size = size, fire = "ignite" }, "fire_size");
+        await Fails("set_hull_state", new { characterId = 65535, water_percent = 0, oxygen_percent = 100, fire = "ignite", fire_size = 200 }, "offline");
+        await Fails("inspect_entity", new { id = 1, detail = "unknown" }, "detail");
+        await Fails("inspect_prefab", new { category = "world", identifier = "x" }, "category");
+        await Fails("inspect_prefab", new { category = "job", identifier = "x", include_xml = 1 }, "include_xml");
+        await Fails("get_console_logs", new { query = "  " }, "query");
+        await Fails("start_sub_test", new { mode = "campaign" }, "mode");
+        await Fails("start_sub_test", new { level_seed = "" }, "level_seed");
         await Fails("cleanup_entities", new { ids = new[] { -1 } }, "ids");
         await Fails("cleanup_entities", new { remove_dead = false }, "Supply");
         foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" or "interact_ui" ? "Missing" : "Unknown");

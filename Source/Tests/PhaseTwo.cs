@@ -89,6 +89,7 @@ internal static class PhaseTwo
 
         Fails("pause_game", new { paused = true }, "single-player");
         Fails("step_frames", new { }, "single-player");
+        Fails("start_sub_test", new { mode = "mission" }, "409");
         Fails("control_character", new { action = "shoot" }, "running round");
         Fails("combat_metrics", new { action = "start" }, "running round");
         var menuHealth = Call("game_status").GetProperty("health");
@@ -131,9 +132,23 @@ internal static class PhaseTwo
             AccessTools.Field(typeof(Character), "keys").SetValue(c, Enum.GetValues<InputType>().Select(i => new Key(i)).ToArray());
             return c;
         }
+        Fails("set_hull_state", new { fire = "extinguish" }, "No character in a hull");
         var actor = MakeActor();
         var health = actor.CharacterHealth;
         AccessTools.Field(typeof(Character), "controlled").SetValue(null, actor);
+        var room = Bare<Hull>();
+        AccessTools.Field(typeof(MapEntity), "rect").SetValue(room, new Rectangle(0, 100, 100, 100));
+        AccessTools.Field(typeof(Hull), "ConnectedGaps").SetValue(room, new List<Gap>());
+        actor.CurrentHull = room;
+        try
+        {
+            var result = Call("set_hull_state", new { water_percent = 12.5, oxygen_percent = 75 });
+            Program.Check(result.GetProperty("hullId").GetUInt16() == room.ID && room.WaterPercentage == 12.5f && room.OxygenPercentage == 75,
+                "single-player hull defaults to the controlled character's current room");
+            Fails("set_hull_state", new { water_percent = 90, oxygen_percent = 20, breach = true }, "409");
+            Program.Check(room.WaterPercentage == 12.5f && room.OxygenPercentage == 75, "missing breakable section leaves water and oxygen untouched");
+        }
+        finally { actor.CurrentHull = null; }
         const ushort otherActorId = 60501;
         var allEntities = (Dictionary<ushort, Entity>)AccessTools.Field(typeof(Entity), "dictionary").GetValue(null)!;
         var otherActor = MakeActor();
@@ -142,6 +157,7 @@ internal static class PhaseTwo
         GameMain.Client = Bare<Barotrauma.Networking.GameClient>();
         try
         {
+            Fails("set_hull_state", new { water_percent = 0 }, "single-player");
             var me = Bare<Barotrauma.Networking.Client>();
             me.Name = "Smoke"; me.Ping = 17; me.IsOwner = true; me.CharacterID = otherActorId;
             var other = Bare<Barotrauma.Networking.Client>();

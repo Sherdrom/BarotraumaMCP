@@ -145,7 +145,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 ## 双端路由说明
 
-31 个工具中，29 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 在 Host 本地执行，`diff_entity` 同时读取两端，这两个工具均不接受 `target`。
+32 个工具中，30 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 在 Host 本地执行，`diff_entity` 同时读取两端，这两个工具均不接受 `target`。
 
 - `target: "client"`：操作本地图形客户端（MCP 端口 `27095`）。
 - `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 3 个工具（`capture_screenshot`、`inspect_ui`、`interact_ui`）会直接返回 `409`。
@@ -153,7 +153,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 ---
 
-## 工具一览（共 31 个）
+## 工具一览（共 32 个）
 
 ### 进程、构建与热重载
 
@@ -163,7 +163,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | `launch_game` | 跨平台启动本地图形客户端或 `DedicatedServer`。`wait_ready_seconds` 默认 `0`，最长等待 `60` 秒 |
 | `stop_game` | 向选定进程发送正常退出请求（在线服务端走原生 `quit`，macOS 走 AppKit、Windows 走 `CloseMainWindow`、Linux 走 `SIGTERM`），最多等待 20 秒确认退出 |
 | `read_crash_logs` | 读取最新的客户端 `crashreport*.log` 或服务端 `servercrashreport*.log`（按修改时间倒序）。`limit` 默认 `3`，`max_chars` 默认 `12000` |
-| `build_mod` | 构建 `LocalMods/<mod>` 下的 C# 工程；多工程时需传相对路径 `project`，`configuration` 支持 `Debug`/`Release`，限时 120 秒 |
+| `build_mod` | 省略 `project` 时自动查找 `LocalMods/<mod>` 内唯一的 `.csproj`。显式 `project` 接受 Mod 内的 `.csproj`、`.sln` 或 `.slnf` 相对路径，拒绝越界和符号链接。`configuration` 支持 `Debug`/`Release`，限时 120 秒 |
 | `reload_mod` | 在客户端主菜单或服务端大厅完成 `卸载 → 校验 GC 回收 → 构建 → 重载初始化`；`build` 默认 `true`，`end_round_first` 与 `fallback_restart` 默认 `false` |
 | `plugin_unload` | 在主菜单/大厅卸载指定已启用原生插件并校验 `AssemblyLoadContext` 回收（禁止卸载 `BarotraumaMCP` 自身） |
 | `plugin_load` | 在主菜单/大厅加载并完成指定已启用原生插件初始化，附带本次控制台诊断日志 |
@@ -172,11 +172,11 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 | 工具 | 说明 |
 | --- | --- |
-| `get_console_logs` | 启动时自动回灌游戏既有历史与待输出消息，之后增量订阅（512 条环形缓冲）。支持 `since` 游标、`level`（`all`/`warning`/`error`）、`limit`（默认 `100`） |
+| `get_console_logs` | 保留最近 512 条全量日志，另存最近 256 条警告和错误。`level` 可选 `all`、`warning`、`error`，`query` 按非空子串匹配文本，忽略大小写。`limit` 默认 100。用返回的 `seq` 作下一页 `since`，`more` 表示仍有匹配项，`truncated` 表示该级别在游标之后已有日志被淘汰 |
 | `list_mods` | 列出已启用内容包加载顺序、路径、核心标记，以及当前已加载原生 C# 插件和可卸载状态 |
 | `list_harmony_patches` | 按 `query`（方法签名或 Owner）查询 Harmony 补丁，逐条返回 `kind`/`owner`/`priority`/`before`/`after`；传 `conflicts_only: true` 仅筛选 ≥2 个不同 Owner 的冲突方法 |
-| `inspect_prefab` | 查询 `item` / `character` / `affliction` / `talent` 生效 Prefab（精确 ID 优先，返回来源包与核心属性摘要） |
-| `inspect_entity` | 按实体 `id` 或 `query` 查询实时 `Item` / `Character` / `Hull`（物品附组件类型、浅层字段及容器内物品 ID） |
+| `inspect_prefab` | 按 `identifier` 查询 `item`、`character`、`affliction`、`talent`、`structure`、`job`、`submarine` 或 `event`，精确匹配优先。潜艇按名称检索。`overrides` 按生效优先级列出声明的包和路径，单一声明返回空数组。`include_xml: true` 附加最多 4000 字符的 `xml` 和 `xmlTruncated`，潜艇的 `xml` 为 `null` |
+| `inspect_entity` | 按 `id` 或 `query` 查询实体。`detail` 默认 `summary`，保留原有字段。`full` 在 `details` 中补充角色生命体征、按强度降序的伤病、手持物、背包和穿戴槽（最多 64 项）及 AI 目标，或物品接线板端口、接收端和最近信号（未收发为 `null`），或舱室火源位置与大小（最多 16 个）、开口数与致命压力 |
 | `diff_entity` | 并发比对两端的物品、角色或舱室。传 `id` 或 1–20 个 `ids`，ID 范围 0–65535。`position_tolerance` 默认 5，范围 0–1000，等于阈值时视为一致。其余数值的绝对容差为 0.001。结果含总体及逐实体的 `inSync`、缺失端 `missingOn`、世界坐标距离 `positionDelta` 和各字段的双端取值。两端均缺失也计为不一致 |
 | `set_component_field` | 修改回合中实体的公共实例字段或属性（支持 `bool`/`int`/`float`/`string` 及 `{"x":10,"y":5}`），返回旧值与读回值 |
 | `run_console_command` | 在选定进程执行原生控制台命令并返回即时日志增量 |
@@ -186,12 +186,13 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | 工具 | 说明 |
 | --- | --- |
 | `multiplayer` | 客户端从主菜单用 `action: "connect"` 直连。可传 `endpoint`（默认 `127.0.0.1:27015`，省略端口取 27015）、昵称 `name`、服务器密码 `password` 和 `wait_connected_seconds`（0–30，默认 0 立即返回）。`disconnect` 退出联机并回主菜单。`clients` 在任一联机端列出玩家 ID、昵称、角色、队伍、ping、是否入局、房主和权限，客户端另有 `isLocal` |
-| `start_sub_test` | 客户端开启单人 `TestMode`，服务端在大厅请求启动 `Sandbox` 回合（`submarine` 默认 `Dugong`） |
+| `start_sub_test` | `submarine` 默认 `Dugong`。客户端 `mode` 默认 `test`，也可用 `sandbox` 开启单人开发沙盒。专服默认 `sandbox`，`mission` 需大厅启用可用的合作任务类型。单人 `mission` 与专服 `test` 返回 409。非空 `level_seed` 指定关卡种子，单人 `test` 省略种子时沿用原有无关卡测试场景 |
 | `end_round` | 客户端退回主菜单（战役仅在友好前哨站走原版保存退出），服务端执行原生 `EndGame` 回到大厅 |
 | `spawn_item` | 按世界坐标、`containerEntityId` 或角色 `placement` 刷出物品。角色落点支持 `player_hand`、`player_inventory`、`world` 和五个穿戴槽 `head`、`inner_clothes`、`outer_clothes`、`card`、`bag`。专服或指定 NPC 可传 `characterId`。穿戴需要兼容空槽，失败会清理临时物品并返回 409。支持 `condition`（0–100%）与 `quality`（0–3） |
 | `spawn_character` | 按 `species` 与绝对坐标 `x/y`，或相对角色（默认当前玩家，服务端或指定 NPC 可传 `characterId`）偏移 `offset_x/offset_y`（默认 `150/0`）刷出角色，可选 `team`（`None`/`FriendlyNPC`/`Team1`） |
 | `set_character_state` | 修改角色状态（服务端需传 `characterId`，客户端默认当前玩家）：可组合 `heal_all: true`、`afflictions: [{"identifier":"burn","strength":12}]`、跨舱世界坐标 `teleport: {"x":10,"y":5}` |
-| `cleanup_entities` | 在同一回合内快速复位现场：可组合 `ids: [...]` 删除实体、`remove_dead: true` 清理死亡 NPC、`repair_submarine: true` 修复主潜艇墙体与设备并抽干积水 |
+| `set_hull_state` | 单人或专服回合内用 `hullId` 或 `characterId` 定位舱室，二选一。客户端可省略定位，使用受控角色当前舱室。至少传一项变更，可组合 `water_percent`、`oxygen_percent`（0–100）、`fire`（`ignite` 或 `extinguish`）和 `breach: true`。仅点火时可传 `fire_size`（宽度 10–200，默认 50）。破口会损毁一段关联墙体；无可破损墙段返回 409。返回水氧百分比、火源数、开启的 Gap 数和破损墙体 ID |
+| `cleanup_entities` | 在同一回合内快速复位现场：可组合 `ids: [...]` 删除实体、`remove_dead: true` 清理死亡 NPC、`repair_submarine: true` 修复主潜艇墙体与设备，排水、灭火并恢复满氧 |
 
 ### 精确帧步进、测试输入与战斗/性能遥测
 

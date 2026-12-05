@@ -21,19 +21,34 @@ internal static class Sandbox
         if (tool == "start_sub_test")
         {
             if (!Plugin.AtMenu) throw new ApiError(409, "Return to the main menu before starting a test round.");
+#if CLIENT
+            string mode = a.Text("mode", "test");
+            if (mode == "mission") throw new ApiError(409, "Mission requires a multiplayer server lobby.");
+#endif
             string name = a.Text("submarine", "Dugong");
             var sub = SubmarineInfo.SavedSubmarines.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ApiError(404, "Submarine not found: " + name);
+            string? seed = a.TryGetProperty("level_seed", out var levelSeed) ? levelSeed.GetString() : null;
 #if SERVER
-            return ServerRound.Start(sub);
+            return ServerRound.Start(sub, a.Text("mode", "sandbox"), seed);
 #else
+            var preset = mode == "test" ? GameModePreset.TestMode : GameModePreset.DevSandbox;
             try
             {
-                var session = new GameSession(sub, CampaignDataPath.Empty, GameModePreset.TestMode, CampaignSettings.Empty);
+                var session = new GameSession(sub, CampaignDataPath.Empty, preset, CampaignSettings.Empty, seed);
                 GameMain.GameScreen.Select();
-                session.StartRound(null, false);
+                if (mode == "test" && seed == null) session.StartRound(null, false);
+                else session.StartRound(seed ?? ToolBox.RandomSeed(8));
                 if (!session.IsRunning) throw new ApiError(409, "Test round failed to start. Read get_console_logs.");
-                return new { submarine = sub.Name, inRound = true };
+                if (mode == "sandbox")
+                {
+                    var crew = session.CrewManager ?? throw new ApiError(409, "Sandbox crew manager is unavailable.");
+                    foreach (var job in JobPrefab.Prefabs)
+                        for (int i = 0; i < job.InitialCount; i++)
+                            crew.AddCharacterInfo(new CharacterInfo(CharacterPrefab.HumanSpeciesName, jobOrJobPrefab: job));
+                    crew.InitSinglePlayerRound();
+                }
+                return new { submarine = sub.Name, inRound = true, mode, level_seed = Level.Loaded?.Seed };
             }
             catch { if (GameMain.GameSession != null) GameMain.QuitToMainMenu(save: false); throw; }
 #endif
@@ -52,6 +67,7 @@ internal static class Sandbox
             return new { mainMenu = Plugin.AtMenu };
         }
         if (tool == "set_component_field") return Inspect.SetField(a);
+        if (tool == "set_hull_state") return Scene.HullState(a);
         if (tool == "set_character_state") return Scene.CharacterState(a);
         if (tool == "cleanup_entities") return Scene.Cleanup(a);
         bool hasActor = a.TryGetProperty("characterId", out var actorId);

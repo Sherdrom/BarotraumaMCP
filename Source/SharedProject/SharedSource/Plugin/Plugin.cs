@@ -138,7 +138,7 @@ public sealed class Plugin : IBarotraumaPlugin
         "step_frames" => Time.Step(a),
         "get_perf_stats" => Stats.Perf(),
         "combat_metrics" => Stats.Command(a, harmony!),
-        "set_character_state" or "cleanup_entities" or "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
+        "set_hull_state" or "set_character_state" or "cleanup_entities" or "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
             => Sandbox.Execute(name, a, logs),
         _ => throw new ApiError(404, "Unknown game tool.")
     };
