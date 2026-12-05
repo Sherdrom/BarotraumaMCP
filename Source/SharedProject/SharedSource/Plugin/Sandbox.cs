@@ -83,7 +83,11 @@ internal static class Sandbox
 #if SERVER
         if (!a.TryGetProperty("placement", out _) && !a.TryGetProperty("target", out _) && !hasActor) target = "world";
 #endif
-        if (target is not ("player_hand" or "player_inventory" or "world")) throw new ArgumentException("Unknown item target.");
+        var wearable = target switch
+        {
+            "head" => InvSlotType.Head, "inner_clothes" => InvSlotType.InnerClothes, "outer_clothes" => InvSlotType.OuterClothes,
+            "card" => InvSlotType.Card, "bag" => InvSlotType.Bag, _ => InvSlotType.None
+        };
         if (container == null && target != "world" && actor?.Inventory == null) throw new ApiError(409, "No character inventory.");
         var prefab = ItemPrefab.Prefabs.Find(p => p.Identifier == identifier) ?? throw new ApiError(404, "Unknown item prefab.");
         float condition = a.Number("condition", 100);
@@ -99,6 +103,15 @@ internal static class Sandbox
             {
                 if (!container.GetComponents<ItemContainer>().Any(c => c.Inventory.TryPutItem(item, actor, createNetworkEvent: false)))
                     throw new ApiError(409, "No compatible free slot in the target item.");
+            }
+            else if (wearable != InvSlotType.None)
+            {
+                var inventory = actor!.Inventory;
+                int index = inventory.FindLimbSlot(wearable);
+                if (index < 0 || inventory.GetItemAt(index) != null || !inventory.CanBePutInSlot(item, index) ||
+                    !inventory.TryPutItem(item, index, allowSwapping: false, allowCombine: false, user: actor, createNetworkEvent: false) ||
+                    inventory.GetItemAt(index) != item)
+                    throw new ApiError(409, "No compatible free wearable slot.");
             }
             else if (target != "world")
             {

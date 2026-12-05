@@ -135,8 +135,12 @@ internal static class DedicatedChecks
             using Barotrauma.Plugins;
             public sealed class DamageFixture : IBarotraumaPlugin
             {
-                public void Init() => PluginServiceProvider.GetService<IDebugConsole>().RegisterCommand(
-                    "smokedamage", "Prepare the isolated repair fixture.", CommandFlags.None, args =>
+                public void Init()
+                {
+                    var console = PluginServiceProvider.GetService<IDebugConsole>();
+                    console.RegisterCommand("smokeai", "Read fixture NPC AI state.", CommandFlags.None, args =>
+                        console.AddWarning("AI enabled=" + ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).AIController.Enabled));
+                    console.RegisterCommand("smokedamage", "Prepare the isolated repair fixture.", CommandFlags.None, args =>
                     {
                         var sub = Submarine.MainSub;
                         var wall = Structure.WallList.First(w => w.Submarine == sub && w.HasBody && w.SectionCount > 0);
@@ -147,6 +151,7 @@ internal static class DedicatedChecks
                         room.WaterVolume = room.Volume / 2;
                         ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).Kill(CauseOfDeathType.Unknown, null);
                     });
+                }
                 public void OnContentLoaded() { }
                 public void Dispose() { }
             }
@@ -190,8 +195,8 @@ internal static class DedicatedChecks
                 reload.GetProperty("loaded").ToString().Contains("dummy-v2"), "dedicated dummy recompiled, hot reloaded and executed v2");
             await rpc.Fails("capture_screenshot", server, "409");
             await rpc.Fails("inspect_ui", server, "409");
-            await rpc.Fails("click_ui", new { target = "server", nodeId = 1 }, "409");
-            await rpc.Fails("set_ui_text", new { target = "server", nodeId = 1, text = "127.0.0.1" }, "409");
+            await rpc.Fails("interact_ui", new { action = "click", target = "server", nodeId = 1 }, "409");
+            await rpc.Fails("interact_ui", new { action = "set_text", target = "server", nodeId = 1, text = "127.0.0.1" }, "409");
             await rpc.Fails("control_character", new { target = "server", action = "clear" }, "running server round");
             using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await http.PostAsync($"http://127.0.0.1:{port}/tools/capture_screenshot", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
@@ -264,11 +269,48 @@ internal static class DedicatedChecks
             floorItem.GetProperty("container").ValueKind == JsonValueKind.Null &&
             Math.Abs(floorItem.GetProperty("position").GetProperty("x").GetSingle() - actorPos.GetProperty("x").GetSingle()) < 2,
             "server spawn_item supports characterId for hand, inventory and world placement");
+        await rpc.Fails("spawn_item", new { target = "server", characterId, identifier = "batterycell", placement = "head" }, "409");
+        foreach (var (placement, identifier) in new[] { ("head", "baseballcap"), ("inner_clothes", "bluejumpsuit1"),
+            ("outer_clothes", "bodyarmor"), ("card", "idcard"), ("bag", "toolbelt") })
+        {
+            var worn = await rpc.Value("spawn_item", new { target = "server", characterId, identifier, placement });
+            int count = (await rpc.Value("get_perf_stats", server)).GetProperty("items").GetInt32();
+            await rpc.Fails("spawn_item", new { target = "server", characterId, identifier, placement }, "409");
+            Program.Check(worn.GetProperty("container").GetInt32() == characterId &&
+                (await rpc.Value("get_perf_stats", server)).GetProperty("items").GetInt32() == count, "dedicated equips and preserves occupied " + placement);
+        }
+        await rpc.Fails("control_character", new { target = "server", characterId, action = "drop", itemId = floorItemId }, "409");
+        var dropped = await rpc.Value("control_character", new { target = "server", characterId, action = "drop" });
+        Program.Check(dropped.GetProperty("itemId").GetInt32() == handItemId, "dedicated drops first held item");
+        await rpc.Fails("control_character", new { target = "server", characterId, action = "drop", slot = 10 }, "409");
+        await rpc.Value("control_character", new { target = "server", characterId, action = "drop", itemId = invItemId });
         var buddy = await rpc.Value("spawn_character", new { target = "server", species = "human", characterId, offset_x = 40, offset_y = -10 });
         int buddyId = buddy.GetProperty("id").GetInt32();
         Program.Check(Math.Abs(buddy.GetProperty("position").GetProperty("x").GetSingle() - (actorPos.GetProperty("x").GetSingle() + 40)) < 2 &&
             Math.Abs(buddy.GetProperty("position").GetProperty("y").GetSingle() - (actorPos.GetProperty("y").GetSingle() - 10)) < 2,
             "server spawn_character supports offset from characterId");
+        // Pick up a nearby world item through native DoInteractionUpdate -> TryInteract.
+        var near = await rpc.Value("spawn_item", new { target = "server", characterId, identifier = "batterycell", placement = "world" });
+        int nearId = near.GetProperty("id").GetInt32();
+        await rpc.Value("control_character", new { target = "server", characterId, action = "use", mode = "select", targetEntityId = nearId, duration_ms = 2000 });
+        await rpc.Value("step_frames", new { target = "server", frames = 3 });
+        var inspected = (await rpc.Value("inspect_entity", new { target = "server", id = nearId }))[0];
+        Program.Check(inspected.GetProperty("details").GetProperty("container").GetInt32() == characterId, "dedicated native select hit picks up targeted item");
+        var startPos = (await rpc.Value("inspect_entity", new { target = "server", id = characterId }))[0].GetProperty("position");
+        await rpc.Value("control_character", new { target = "server", characterId, action = "move", direction = "right", run = true, duration_ms = 3000 });
+        async Task<bool> AiEnabled() => (await rpc.Value("run_console_command", new { target = "server", command = "smokeai " + characterId }))
+            .GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("text").GetString()!.Contains("AI enabled="))
+            .GetProperty("text").GetString()!.EndsWith("True", StringComparison.Ordinal);
+        Program.Check(!await AiEnabled(), "dedicated move suspends native NPC AI");
+        await rpc.Value("step_frames", new { target = "server", frames = 35 });
+        var endPos = (await rpc.Value("inspect_entity", new { target = "server", id = characterId }))[0].GetProperty("position");
+        Program.Check(endPos.GetProperty("x").GetSingle() > startPos.GetProperty("x").GetSingle() + 1, "dedicated NPC advances right under move input");
+        await rpc.Value("control_character", new { target = "server", action = "clear" });
+        Program.Check(await AiEnabled(), "clear restores suspended NPC AI");
+        await rpc.Value("control_character", new { target = "server", characterId, action = "move", direction = "down", duration_ms = 16 });
+        await Task.Delay(60);
+        Program.Check(await AiEnabled(), "move expiry while paused restores NPC AI");
+        paused = await rpc.Value("pause_game", new { target = "server", paused = true });
         var destination = rooms[1].GetProperty("position");
         var state = await rpc.Value("set_character_state", new { target = "server", characterId, teleport = destination, afflictions = new[] { new { identifier = "burn", strength = 12 } } });
         Program.Check(state.GetProperty("afflictions").ToString().Contains("burn") && state.GetProperty("hull").GetInt32() == rooms[1].GetProperty("id").GetInt32() &&

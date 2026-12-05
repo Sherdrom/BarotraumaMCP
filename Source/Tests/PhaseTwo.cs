@@ -66,6 +66,8 @@ internal static class PhaseTwo
             AccessTools.Field(typeof(CharacterHealth), "Character").SetValue(h, c);
             AccessTools.Field(typeof(CharacterHealth), "vitality").SetValue(h, 100f);
             AccessTools.Field(typeof(CharacterHealth), "stunAffliction").SetValue(h, Bare<Affliction>());
+            var afflictions = AccessTools.Field(typeof(CharacterHealth), "afflictions");
+            afflictions.SetValue(h, Activator.CreateInstance(afflictions.FieldType));
             typeof(Character).GetProperty("CharacterHealth")!.SetValue(c, h);
             AccessTools.Field(typeof(Character), "keys").SetValue(c, Enum.GetValues<InputType>().Select(i => new Key(i)).ToArray());
             return c;
@@ -93,6 +95,22 @@ internal static class PhaseTwo
                 "control_character aims and shoots own character on multiplayer client");
             Call("control_character", new { action = "clear" });
             Program.Check(!actor.IsKeyDown(InputType.Aim) && !actor.IsKeyDown(InputType.Shoot), "control_character clears on multiplayer client");
+            var moved = Call("control_character", new { action = "move", direction = "left", run = true, crouch = true });
+            Program.Check(moved.GetProperty("duration_ms").GetInt32() == 500 && actor.IsKeyDown(InputType.Left) &&
+                actor.IsKeyDown(InputType.Run) && actor.IsKeyDown(InputType.Crouch) && !actor.IsKeyDown(InputType.Aim), "multiplayer local movement and modifiers");
+            foreach (var mode in new[] { InputType.Use, InputType.Select, InputType.Deselect })
+            {
+                var used = Call("control_character", new { action = "use", mode = mode.ToString().ToLowerInvariant() });
+                Program.Check(used.GetProperty("duration_ms").GetInt32() == 200 && !actor.IsKeyDown(InputType.Left) &&
+                    actor.IsKeyHit(mode) && actor.IsKeyHit(mode), "independent readers see first " + mode + " edge");
+                AccessTools.Method(plugin.GetType("BarotraumaMCP.TestInput"), "EndActorUpdate").Invoke(null, [actor]);
+                Program.Check(!actor.IsKeyHit(mode) && (mode != InputType.Use || actor.IsKeyDown(mode)), "next fixed step releases edge " + mode);
+            }
+            Call("control_character", new { action = "move", direction = "right", duration_ms = 1000 });
+            AccessTools.Field(typeof(Character), "controlled").SetValue(null, otherActor);
+            tick();
+            Program.Check(!actor.IsKeyDown(InputType.Right), "changing multiplayer character releases the old actor");
+            AccessTools.Field(typeof(Character), "controlled").SetValue(null, actor);
             Program.Check(Call("combat_metrics", new { action = "start" }).GetProperty("active").GetBoolean(), "combat_metrics runs on multiplayer client");
             tick();
             Program.Check(Call("combat_metrics", new { action = "read" }).GetProperty("active").GetBoolean(), "combat_metrics stays active on multiplayer client");
@@ -267,48 +285,99 @@ internal static class PhaseTwo
             button.OnClicked = (b, data) => { clicks++; return b == button && data == frame; };
             var nodes = call("inspect_ui", new { query = "GUIButton" }).GetProperty("nodes");
             int id = nodes[0].GetProperty("nodeId").GetInt32();
-            Program.Check(nodes[0].GetProperty("clickable").GetBoolean() && call("click_ui", new { nodeId = id }).GetProperty("handled").GetBoolean() && clicks == 1,
+            Program.Check(nodes[0].GetProperty("actions").EnumerateArray().Any(a => a.ValueEquals("click")) && call("interact_ui", new { action = "click", nodeId = id }).GetProperty("handled").GetBoolean() && clicks == 1,
                 "native GUIButton.OnClicked receives button and UserData");
-            button.Visible = false; fails("click_ui", new { nodeId = id }, "hidden"); button.Visible = true;
-            button.Enabled = false; fails("click_ui", new { nodeId = id }, "disabled"); button.Enabled = true;
-            var ambiguous = rpc.Call("click_ui", new { query = "GUIButton" }); pump(ambiguous);
+            button.Visible = false; fails("interact_ui", new { action = "click", nodeId = id }, "hidden"); button.Visible = true;
+            button.Enabled = false; fails("interact_ui", new { action = "click", nodeId = id }, "disabled"); button.Enabled = true;
+            var ambiguous = rpc.Call("interact_ui", new { action = "click", query = "GUIButton" }); pump(ambiguous);
             var reply = ambiguous.Result;
             Program.Check(reply.GetProperty("isError").GetBoolean() && JsonDocument.Parse(reply.GetProperty("content")[0].GetProperty("text").GetString()!)
                 .RootElement.GetProperty("candidates").GetArrayLength() == 2 && clicks == 1, "ambiguous click returns candidates without invoking callbacks");
-            fails("click_ui", new { nodeId = id }, "stale");
+            fails("interact_ui", new { action = "click", nodeId = id }, "stale");
             second.Visible = false;
-            Program.Check(call("click_ui", new { query = "GUIButton" }).GetProperty("handled").GetBoolean() && clicks == 2, "unique query invokes one callback");
+            Program.Check(call("interact_ui", new { action = "click", query = "GUIButton" }).GetProperty("handled").GetBoolean() && clicks == 2, "unique query invokes one callback");
             var toggle = new GUITickBox(new RectTransform(new Point(100, 22), frame.RectTransform, isFixedSize: true), "test", style: null);
             int changes = 0;
             toggle.OnSelected = box => { changes++; return box.Selected; };
-            Program.Check(call("click_ui", new { query = "GUITickBox" }).GetProperty("selected").GetBoolean() && changes == 1,
+            Program.Check(call("interact_ui", new { action = "click", query = "GUITickBox" }).GetProperty("selected").GetBoolean() && changes == 1,
                 "native tick box toggles and calls OnSelected once");
             int fresh = call("inspect_ui", new { query = "GUIButton" }).GetProperty("nodes")[0].GetProperty("nodeId").GetInt32();
             frame.RemoveChild(button);
-            fails("click_ui", new { nodeId = fresh }, "detached");
+            fails("interact_ui", new { action = "click", nodeId = fresh }, "detached");
             var ipBox = new GUITextBox(new RectTransform(new Point(110, 22), frame.RectTransform, isFixedSize: true), "", style: null);
             int textChanges = 0;
             ipBox.OnTextChanged += (_, _) => { textChanges++; return true; };
             var boxNodes = call("inspect_ui", new { query = "GUITextBox" }).GetProperty("nodes");
             int boxId = boxNodes[0].GetProperty("nodeId").GetInt32();
-            var typed = call("set_ui_text", new { nodeId = boxId, text = "127.0.0.1:27015" });
-            Program.Check(boxNodes[0].GetProperty("editable").GetBoolean() && typed.GetProperty("handled").GetBoolean() &&
+            var typed = call("interact_ui", new { action = "set_text", nodeId = boxId, text = "127.0.0.1:27015" });
+            Program.Check(boxNodes[0].GetProperty("actions").EnumerateArray().Any(a => a.ValueEquals("set_text")) && typed.GetProperty("handled").GetBoolean() &&
                 typed.GetProperty("text").ValueEquals("127.0.0.1:27015") && ipBox.Text == "127.0.0.1:27015" && textChanges == 1,
-                "set_ui_text updates GUITextBox and invokes OnTextChanged");
-            Program.Check(call("set_ui_text", new { nodeId = boxId, text = "" }).GetProperty("text").ValueEquals("") && ipBox.Text == "",
-                "set_ui_text supports clearing text with empty string");
-            ipBox.Readonly = true; fails("set_ui_text", new { nodeId = boxId, text = "x" }, "readonly"); ipBox.Readonly = false;
+                "set_text updates GUITextBox and invokes OnTextChanged");
+            Program.Check(call("interact_ui", new { action = "set_text", nodeId = boxId, text = "" }).GetProperty("text").ValueEquals("") && ipBox.Text == "",
+                "set_text supports clearing text with empty string");
+            ipBox.Readonly = true; fails("interact_ui", new { action = "set_text", nodeId = boxId, text = "x" }, "readonly"); ipBox.Readonly = false;
             var pwdBox = new GUITextBox(new RectTransform(new Point(110, 22), frame.RectTransform, isFixedSize: true), "", style: null) { Censor = true };
             int submits = 0;
             pwdBox.OnEnterPressed = (_, value) => { submits++; return value == "s3cr3t"; };
-            var ambiguousBox = rpc.Call("set_ui_text", new { query = "GUITextBox", text = "nope" }); pump(ambiguousBox);
+            var ambiguousBox = rpc.Call("interact_ui", new { action = "set_text", query = "GUITextBox", text = "nope" }); pump(ambiguousBox);
             Program.Check(ambiguousBox.Result.GetProperty("isError").GetBoolean() && JsonDocument.Parse(ambiguousBox.Result.GetProperty("content")[0].GetProperty("text").GetString()!)
-                .RootElement.GetProperty("candidates").GetArrayLength() == 2 && submits == 0, "ambiguous set_ui_text returns candidates");
+                .RootElement.GetProperty("candidates").GetArrayLength() == 2 && submits == 0, "ambiguous set_text returns candidates");
             ipBox.Visible = false;
-            var submitted = call("set_ui_text", new { query = "GUITextBox", text = "s3cr3t", submit = true });
+            var submitted = call("interact_ui", new { action = "set_text", query = "GUITextBox", text = "s3cr3t", submit = true });
             Program.Check(submitted.GetProperty("submitted").GetBoolean() && submitted.GetProperty("censored").GetBoolean() &&
                 submitted.GetProperty("text").ValueEquals("•••") && pwdBox.Text == "s3cr3t" && submits == 1,
-                "set_ui_text submits password box and masks censored text in reply");
+                "set_text submits password box and masks censored text in reply");
+            var dropdown = new GUIDropDown(new RectTransform(new Point(100, 20), frame.RectTransform, isFixedSize: true));
+            dropdown.AddItem("Alpha", 10);
+            var beta = dropdown.AddItem("Beta", 20);
+            int selections = 0;
+            dropdown.OnSelected = (row, data) => { if (row == beta && Equals(data, 20)) selections++; return true; };
+            var chosen = call("interact_ui", new { action = "select", query = "GUIDropDown", option = "Beta" });
+            Program.Check(chosen.GetProperty("selectedIndex").GetInt32() == 1 && selections == 1 && dropdown.SelectedComponent == beta,
+                "native dropdown selects exact option and forwards row and data once");
+            var list = new GUIListBox(new RectTransform(new Point(100, 44), frame.RectTransform, isFixedSize: true), style: null);
+            var row = new GUITextBlock(new RectTransform(new Point(90, 22), list.Content.RectTransform), "Unique list row", style: null) { UserData = 3 };
+            for (int i = 1; i < 35; i++) _ = new GUITextBlock(new RectTransform(new Point(90, 22), list.Content.RectTransform), "Row " + i, style: null);
+            row.ToolTip = "row tip";
+            list.UpdateScrollBarSize();
+            list.ScrollBar.Enabled = true;
+            var listNode = call("inspect_ui", new { query = "GUIListBox" }).GetProperty("nodes").EnumerateArray()
+                .Single(n => n.GetProperty("options").GetProperty("count").GetInt32() == 35);
+            int listId = listNode.GetProperty("nodeId").GetInt32();
+            int moves = 0, picks = 0;
+            list.OnSelected = (r, data) => { picks++; return true; };
+            list.ScrollBar.OnMoved = (bar, value) => { if (bar == list.ScrollBar && value == bar.BarScroll) moves++; return true; };
+            var opts = listNode.GetProperty("options");
+            Program.Check(opts.GetProperty("truncated").GetBoolean() && opts.GetProperty("items").GetArrayLength() == 32 &&
+                opts.GetProperty("selectedIndex").GetInt32() == -1, "bounded option summary");
+            call("interact_ui", new { action = "select", nodeId = listId, index = 2 });
+            var scroll = call("interact_ui", new { action = "scroll", nodeId = listId, value = 0.5 });
+            Program.Check(picks == 1 && list.SelectedIndex == 2 && moves == 1 && list.BarScroll == scroll.GetProperty("value").GetSingle(), "list selection and native scrollbar movement");
+            var rowNode = call("inspect_ui", new { query = "Unique list row" }).GetProperty("nodes")[0];
+            call("interact_ui", new { action = "click", nodeId = rowNode.GetProperty("nodeId").GetInt32() });
+            Program.Check(picks == 2 && list.SelectedComponent == row && rowNode.GetProperty("toolTip").ValueEquals("row tip"), "list row click selects and exposes tooltip");
+            var barNode = call("inspect_ui", new { query = "GUIScrollBar" }).GetProperty("nodes").EnumerateArray().Last();
+            call("interact_ui", new { action = "scroll", nodeId = barNode.GetProperty("nodeId").GetInt32(), value = 1 });
+            Program.Check(moves == 2 && list.BarScroll == 1, "standalone scrollbar action fires OnMoved once");
+
+            var deep = frame.RectTransform;
+            for (int i = 0; i < 130; i++) deep = new GUIFrame(new RectTransform(Point.Zero, deep), style: null).RectTransform;
+            var limited = rpc.Call("interact_ui", new { action = "click", query = "Unique list row" }); pump(limited);
+            var limitedResult = JsonSerializer.Deserialize<JsonElement>(limited.Result.GetProperty("content")[0].GetProperty("text").GetString()!);
+            Program.Check(limited.Result.GetProperty("isError").GetBoolean() && !limitedResult.GetProperty("handled").GetBoolean() &&
+                limitedResult.GetProperty("truncated").GetBoolean() && picks == 2, "truncated UI search leaves callbacks untouched");
+
+            var rowButton = new GUIButton(new RectTransform(new Point(90, 22), list.Content.RectTransform), "Row button", style: null) { UserData = 42 };
+            int rowClicks = 0;
+            rowButton.OnClicked = (b, data) => { rowClicks++; return b == rowButton && Equals(data, 42); };
+            call("interact_ui", new { action = "click", nodeId = call("inspect_ui", new { query = "Row button" })
+                .GetProperty("nodes").EnumerateArray().Single(n => n.GetProperty("type").ValueEquals("GUIButton")).GetProperty("nodeId").GetInt32() });
+            Program.Check(rowClicks == 1 && picks == 3 && list.SelectedComponent == rowButton, "row button runs its click and list selection callbacks once");
+
+            // Leave the last weak snapshot pointing to the button at collection time.
+            button.RectTransform.Parent = frame.RectTransform;
+            call("inspect_ui", new { query = "GUIButton" });
+            frame.RemoveChild(button);
             return new(button);
         }
         finally { GUIMessageBox.MessageBoxes.Remove(frame); }

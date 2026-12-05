@@ -2,25 +2,72 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text.Json;
 using Barotrauma;
+using HarmonyLib;
 using Microsoft.Xna.Framework;
 
 namespace BarotraumaMCP;
 
 internal static class Screenshot
 {
-    internal static object Capture(JsonElement a, string workspace)
+    private static readonly System.Reflection.FieldInfo CameraField = AccessTools.Field(typeof(GameScreen), "cam");
+    private static readonly Func<object, object> CopyCamera = AccessTools.Method(typeof(object), "MemberwiseClone").CreateDelegate<Func<object, object>>();
+
+    internal static Action Focus(GameScreen screen, JsonElement a)
     {
-        var device = GameMain.Instance?.GraphicsDevice ?? throw new ApiError(409, "No graphics device.");
-        var pp = device.PresentationParameters;
-        var rect = new Rectangle(0, 0, pp.BackBufferWidth, pp.BackBufferHeight);
+        if (!Simulation.InRoundScreen || screen != Screen.Selected) throw new ApiError(409, "Requires a running round on the game screen.");
+        if (Entity.FindEntityByID(a.GetProperty("entityId").GetUInt16()) is not { Removed: false } target)
+            throw new ApiError(404, "Screenshot entity not found.");
+        // Keep the original matrices, interpolation history and zoom limits intact across the draw.
+        var original = screen.Cam;
+        var camera = (Camera)CopyCamera(original);
+        camera.Position = target.WorldPosition;
+        if (a.TryGetProperty("zoom", out var z))
+        {
+            float zoom = z.GetSingle();
+            camera.MinZoom = Math.Min(camera.MinZoom, zoom);
+            camera.MaxZoom = Math.Max(camera.MaxZoom, zoom);
+            camera.Zoom = zoom;
+        }
+        camera.UpdateTransform(interpolate: false, updateListener: false);
+        var sound = GameMain.SoundManager;
+        var listener = sound?.ListenerPosition;
+        CameraField.SetValue(screen, camera);
+        return () =>
+        {
+            CameraField.SetValue(screen, original);
+            if (listener.HasValue) sound!.ListenerPosition = listener.Value;
+        };
+    }
+
+    internal static Rectangle Region(JsonElement a, UiTools ui, Rectangle rect)
+    {
+        if (a.TryGetProperty("nodeId", out var id))
+        {
+            var box = ui.Bounds(id.GetInt32());
+            if (box.Width <= 0 || box.Height <= 0) throw new ApiError(409, "UI node has empty bounds.");
+            int padding = a.Int("padding", 8, 0, 200);
+            box.Inflate(padding, padding);
+            var clipped = Rectangle.Intersect(rect, box);
+            if (clipped.IsEmpty) throw new ApiError(409, "UI node is outside the backbuffer.");
+            return clipped;
+        }
         if (a.TryGetProperty("crop", out var crop))
         {
             int x = crop.Int("x", 0, 0, rect.Width - 1), y = crop.Int("y", 0, 0, rect.Height - 1);
             int w = crop.Int("width", 0, 0, rect.Width - x), h = crop.Int("height", 0, 0, rect.Height - y);
             rect = new Rectangle(x, y, w == 0 ? rect.Width - x : w, h == 0 ? rect.Height - y : h);
         }
+        return rect;
+    }
+
+    internal static object Capture(JsonElement a, string workspace, UiTools ui, Action restoreCamera)
+    {
+        var device = GameMain.Instance?.GraphicsDevice ?? throw new ApiError(409, "No graphics device.");
+        var pp = device.PresentationParameters;
+        var rect = Region(a, ui, new Rectangle(0, 0, pp.BackBufferWidth, pp.BackBufferHeight));
         var pixels = new Color[checked(rect.Width * rect.Height)];
-        device.GetBackBufferData(rect, pixels, 0, pixels.Length);
+        try { device.GetBackBufferData(rect, pixels, 0, pixels.Length); }
+        finally { restoreCamera(); }
         return Encode(pixels, rect.Width, rect.Height, a, workspace);
     }
 

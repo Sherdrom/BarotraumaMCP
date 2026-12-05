@@ -42,7 +42,14 @@ public sealed class Plugin : IBarotraumaPlugin
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(Time.EndFixedStep);
             hooks.RegisterHook<PluginRoundEndedDelegate>(_ => EndSession());
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Control), [typeof(float), typeof(Camera)]),
-                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)));
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.AfterControl)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.DoInteractionUpdate)),
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeInteraction)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Update), [typeof(float), typeof(Camera)]),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.EndActorUpdate)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyHit), [typeof(InputType)]),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyHit)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyDown), [typeof(InputType)]),
                 postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyDown)));
 #if SERVER
@@ -56,7 +63,11 @@ public sealed class Plugin : IBarotraumaPlugin
                 prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeepActorEnabled)));
 #else
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Draw", [typeof(GameTime)]),
-                postfix: new HarmonyMethod(typeof(Plugin), nameof(OnDraw)));
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(BeginDraw)),
+                postfix: new HarmonyMethod(typeof(Plugin), nameof(OnDraw)),
+                finalizer: new HarmonyMethod(typeof(Plugin), nameof(DrawFailed)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(GameScreen), nameof(GameScreen.Draw)),
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeWorldDraw)));
             // The native update-hook enumerator can still hold the target mod's delegate until Update returns.
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Update", [typeof(GameTime)]),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeUpdate)), postfix: new HarmonyMethod(typeof(Plugin), nameof(OnUpdate)),
@@ -75,7 +86,10 @@ public sealed class Plugin : IBarotraumaPlugin
     // Dispatch outside native hook enumeration so unloading another mod releases its delegates.
     private static void OnServerConsoleUpdate() => OnUpdate();
 #else
-    private static void OnDraw() { active?.Stats.Draw(); active?.bridge?.Draw(); }
+    private static void BeginDraw() => active?.bridge?.BeginDraw();
+    private static void BeforeWorldDraw(GameScreen __instance) => active?.bridge?.BeforeWorldDraw(__instance);
+    private static void OnDraw() { active?.bridge?.Draw(null); active?.Stats.Draw(); }
+    private static void DrawFailed(Exception? __exception) { if (__exception != null) active?.bridge?.Draw(__exception); }
 #endif
     private static void BeforeUpdate() => active?.Stats.BeginUpdate();
     private static void OnUpdate()
@@ -110,10 +124,9 @@ public sealed class Plugin : IBarotraumaPlugin
         "inspect_entity" => Inspect.Entities(a),
         "control_character" => Input.Command(a, harmony!),
 #if CLIENT
-        "capture_screenshot" => Screenshot.Capture(a, workspace),
+        "capture_screenshot" => Screenshot.Capture(a, workspace, ui, bridge!.RestoreCamera),
         "inspect_ui" => ui.Inspect(a),
-        "click_ui" => ui.Click(a),
-        "set_ui_text" => ui.SetText(a),
+        "interact_ui" => ui.Interact(a),
 #endif
         "pause_game" => Time.Pause(a),
         "step_frames" => Time.Step(a),

@@ -147,13 +147,13 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 除离线工具 `build_mod` 外，其余 29 个工具均支持可选参数 `target: "client" | "server"`（默认 `"client"`）：
 
-- `target: "client"`：操作本地图形客户端（端口 `27095`），支持全部 30 个工具。
-- `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 4 个工具（`capture_screenshot`、`inspect_ui`、`click_ui`、`set_ui_text`）会直接返回 `409`。
+- `target: "client"`：操作本地图形客户端（端口 `27095`），支持全部 29 个工具。
+- `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 3 个工具（`capture_screenshot`、`inspect_ui`、`interact_ui`）会直接返回 `409`。
 - `spawn_item` 保留了原有的 `target: "player_hand" | "player_inventory" | "world"` 兼容写法；当需要用 `target` 指定 `"client" | "server"` 路由时，使用 `placement` 或 `containerEntityId` 指定物品落点。
 
 ---
 
-## 工具一览（共 30 个）
+## 工具一览（共 29 个）
 
 ### 进程、构建与热重载
 
@@ -186,7 +186,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | --- | --- |
 | `start_sub_test` | 客户端开启单人 `TestMode`，服务端在大厅请求启动 `Sandbox` 回合（`submarine` 默认 `Dugong`） |
 | `end_round` | 客户端退回主菜单（战役仅在友好前哨站走原版保存退出），服务端执行原生 `EndGame` 回到大厅 |
-| `spawn_item` | 刷出物品到 `placement`/`target`（`player_hand`/`player_inventory`/`world`，服务端或指定 NPC 可传 `characterId`）、世界坐标 `x/y`，或直接装入 `containerEntityId` 兼容槽位（失败自动清理并返回 `409`）；支持 `condition`（0–100%）与 `quality`（0–3） |
+| `spawn_item` | 按世界坐标、`containerEntityId` 或角色 `placement` 刷出物品。角色落点支持 `player_hand`、`player_inventory`、`world` 和五个穿戴槽 `head`、`inner_clothes`、`outer_clothes`、`card`、`bag`。专服或指定 NPC 可传 `characterId`。穿戴需要兼容空槽，失败会清理临时物品并返回 409。支持 `condition`（0–100%）与 `quality`（0–3） |
 | `spawn_character` | 按 `species` 与绝对坐标 `x/y`，或相对角色（默认当前玩家，服务端或指定 NPC 可传 `characterId`）偏移 `offset_x/offset_y`（默认 `150/0`）刷出角色，可选 `team`（`None`/`FriendlyNPC`/`Team1`） |
 | `set_character_state` | 修改角色状态（服务端需传 `characterId`，客户端默认当前玩家）：可组合 `heal_all: true`、`afflictions: [{"identifier":"burn","strength":12}]`、跨舱世界坐标 `teleport: {"x":10,"y":5}` |
 | `cleanup_entities` | 在同一回合内快速复位现场：可组合 `ids: [...]` 删除实体、`remove_dead: true` 清理死亡 NPC、`repair_submarine: true` 修复主潜艇墙体与设备并抽干积水 |
@@ -197,7 +197,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | --- | --- |
 | `pause_game` | `paused: true` 冻结世界更新（检查、渲染、截屏继续运行），`false` 恢复 |
 | `step_frames` | 暂停状态下精确推进 `1–60` 个原生 60 Hz 固定步，返回步数与最新 `roundTime` |
-| `control_character` | 接管角色瞄准与射击：`aim`（世界坐标或跟踪 `targetEntityId`）、`shoot`（按 `duration_ms` 16–5000 或精确 `shots` 弹丸数停火）、`reload`、`select_slot`（0–9 快捷栏、10 右手、11 左手）、`clear`；支持单机、联机客户端（本机玩家，自动同步输入包至服务端）以及专服（传 `characterId`） |
+| `control_character` | `aim` 以坐标或 `targetEntityId` 瞄准，`shoot` 按时长或 `shots` 射击，`reload` 装弹。`select_slot` 装备快捷栏 0–9、右手 10 或左手 11。`move` 需要 `direction`（left/right/up/down），可传 `run`、`crouch`，默认 500 ms。`use` 可传 `mode`（use/select/deselect）、`targetEntityId`，默认 200 ms。时长 `duration_ms` 为 16–5000。`drop` 按 `slot` 或 `itemId` 丢弃，省略时丢第一件手持物品。`clear` 释放输入并恢复接管前启用的 AI。联机客户端仅能操作本机玩家，专服用 `characterId` 指定角色 |
 | `get_perf_stats` | 读取最近/最长 Update 耗时、物品/角色/舱室数、托管内存及各代 GC 计数（客户端额外返回 FPS 与粒子数） |
 | `combat_metrics` | `start` / `read` / `stop`（可选 `reset: true`）采样发射弹丸数、角色与结构命中伤害、最近 50 条事件与伤病增量、窗口 FPS、最长 Update 及 GC 增量 |
 
@@ -205,10 +205,9 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 | 工具 | 说明 |
 | --- | --- |
-| `capture_screenshot` | 在下一次 Draw 末尾捕获原生帧并零依赖编码为 PNG（支持 `crop: {x,y,width,height}`、`max_side` 1–2560，默认 1280，可选 `save_path` 保存到本模组或系统临时目录） |
-| `inspect_ui` | 检查当前屏幕、弹窗与 HUD 控件树（类型、文本、像素框、`overflowsParent`、`nodeId`、`clickable`、`editable`），支持 `query`/`max_depth`/`max_nodes`/`only_visible` |
-| `click_ui` | 按 `nodeId` 或唯一匹配的 `query` 激活实时 `GUIButton` 或切换 `GUITickBox`（多匹配时返回候选列表） |
-| `set_ui_text` | 按 `nodeId` 或唯一匹配的 `query` 向实时可编辑 `GUITextBox` 写入 `text`（支持空串清空、多匹配返回候选、密码框脱敏回显），可选 `submit: true` 触发回车提交 |
+| `capture_screenshot` | 在 Draw 末尾输出 PNG。可按 `crop`（x/y/width/height）裁剪，按 `nodeId` 裁剪实时像素框（`padding` 0–200，默认 8），或按 `entityId` 聚焦一帧（可选 `zoom` 0.25–4，随后恢复相机）。三种模式互斥。`max_side` 为 1–2560，默认 1280。`save_path` 可在本模组或系统临时目录新建 PNG |
+| `inspect_ui` | 返回屏幕、弹窗和 HUD 控件的 `nodeId`、像素框、文本、`overflowsParent` 与 `actions`。按控件能力提供 `toolTip`、滚动进度 `value`、选项摘要 `options`（最多 32 项，含当前选中索引）。支持 `query`、`max_depth`、`max_nodes` 和 `only_visible` |
+| `interact_ui` | 按 `nodeId` 或唯一匹配的 `query` 定位。`click` 激活按钮、勾选框或列表项。`set_text` 写入 `text`（空串清空，密码回显脱敏），可选 `submit`。`select` 用从 0 起的 `index` 或完整 `option` 标签选择列表或下拉选项。`scroll` 用 `value`（0–1）设置进度。查询有歧义或截断时返回候选和错误标记 |
 
 ---
 
@@ -231,7 +230,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 2. `control_character {"action":"reload"}` → `pause_game {"paused":true}` → `combat_metrics {"action":"start","reset":true}`。
 3. 循环调用 `control_character {"action":"shoot","targetEntityId":123,"shots":1}`、`step_frames {"frames":1}`、`capture_screenshot {}`，再通过 `combat_metrics {"action":"read"}` 核对每发弹丸命中、伤势增量与剩余血量。
 4. 结束后释放状态：`control_character {"action":"clear"}`、`combat_metrics {"action":"stop"}`、`pause_game {"paused":false}`。
-5. UI 验收：`inspect_ui {"query":"GUIButton"}` 找到 `clickable: true` 的 `nodeId` → `click_ui {"nodeId":12}` 或 `click_ui {"query":"按钮文字"}` → `capture_screenshot {}` 核验画面。
+5. 用 `inspect_ui {"query":"GUIButton"}` 找出支持 `click` 的节点，可先用 `capture_screenshot {"nodeId":12}` 查看局部，再调用 `interact_ui {"action":"click","nodeId":12}`。
 
 ---
 

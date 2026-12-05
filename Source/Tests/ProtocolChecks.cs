@@ -74,8 +74,8 @@ internal sealed class HostClient : IDisposable
         var list = await Rpc("tools/list", new { });
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
         const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state cleanup_entities plugin_unload plugin_load";
-        const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics click_ui set_ui_text";
-        Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 30 dev tool schemas advertised");
+        const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics interact_ui";
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 29 dev tool schemas advertised");
         Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
         {
             var schema = t.GetProperty("inputSchema");
@@ -97,7 +97,7 @@ internal sealed class HostClient : IDisposable
         await Fails("set_character_state", new { afflictions = new[] { new { identifier = "burn", strength = -1 } } }, "strength");
         await Fails("cleanup_entities", new { ids = new[] { -1 } }, "ids");
         await Fails("cleanup_entities", new { remove_dead = false }, "Supply");
-        foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" or "set_ui_text" ? "Missing" : "Unknown");
+        foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" or "interact_ui" ? "Missing" : "Unknown");
         await Fails("pause_game", new { paused = 1 }, "paused");
         await Fails("step_frames", new { frames = 61 }, "frames");
         await Fails("step_frames", new { frames = 0 }, "frames");
@@ -110,10 +110,25 @@ internal sealed class HostClient : IDisposable
         await Fails("control_character", new { action = "reload", shots = 2 }, "combination");
         await Fails("control_character", new { action = "select_slot" }, "combination");
         await Fails("control_character", new { action = "select_slot", slot = 12 }, "slot");
-        await Fails("click_ui", new { nodeId = 1, query = "GUIButton" }, "combination");
-        await Fails("set_ui_text", new { nodeId = 1 }, "Missing text");
-        await Fails("set_ui_text", new { text = "127.0.0.1" }, "combination");
-        await Fails("set_ui_text", new { nodeId = 1, query = "GUITextBox", text = "127.0.0.1" }, "combination");
+        await Fails("interact_ui", new { action = "click", nodeId = 1, query = "GUIButton" }, "combination");
+        await Fails("interact_ui", new { action = "set_text", nodeId = 1 }, "combination");
+        await Fails("interact_ui", new { action = "set_text", text = "127.0.0.1" }, "combination");
+        await Fails("interact_ui", new { action = "click", nodeId = 1, submit = true }, "combination");
+        await Fails("interact_ui", new { action = "select", nodeId = 1, index = 0, option = "x" }, "combination");
+        await Fails("interact_ui", new { action = "select", nodeId = 1, option = "" }, "option");
+        await Fails("interact_ui", new { action = "select", query = "list", index = -1 }, "index");
+        await Fails("interact_ui", new { action = "scroll", nodeId = 1, value = 1.001 }, "value");
+        await Fails("control_character", new { action = "move" }, "combination");
+        await Fails("control_character", new { action = "move", direction = "diagonal" }, "direction");
+        await Fails("control_character", new { action = "use", mode = "click" }, "mode");
+        await Fails("control_character", new { action = "drop", slot = 0, itemId = 1 }, "Conflicting");
+        await Fails("spawn_item", new { identifier = "idcard", target = "card" }, "target");
+        await Fails("capture_screenshot", new { nodeId = 1, crop = new { } }, "combination");
+        await Fails("capture_screenshot", new { entityId = 1, nodeId = 1 }, "combination");
+        await Fails("capture_screenshot", new { entityId = 1, padding = 0 }, "combination");
+        await Fails("capture_screenshot", new { zoom = 1 }, "combination");
+        await Fails("capture_screenshot", new { nodeId = 1, padding = 201 }, "padding");
+        await Fails("capture_screenshot", new { entityId = 1, zoom = 4.01 }, "zoom");
         await Fails("combat_metrics", new { action = "bad" }, "action");
     }
 

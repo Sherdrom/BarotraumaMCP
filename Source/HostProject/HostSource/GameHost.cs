@@ -59,7 +59,7 @@ internal sealed class GameHost(bool server) : IDisposable
                 var build = await LocalGame.Build(game.Project(game.ModDir(a.Text("mod")), a), a.Text("configuration", "Debug"));
                 return Json(build, build.exitCode != 0 || build.timedOut);
             case "reload_mod": return await Reload(a);
-            case "click_ui": case "set_ui_text":
+            case "interact_ui":
                 var ui = await Request(name, a);
                 return Json(ui, ui.TryGetProperty("error", out _));
             case "pause_game": case "step_frames": case "control_character": case "get_perf_stats": case "combat_metrics":
