@@ -56,6 +56,11 @@ internal sealed class HostClient : IDisposable
         const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character plugin_unload plugin_load";
         const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics click_ui";
         Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 27 dev tool schemas advertised");
+        Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
+        {
+            var schema = t.GetProperty("inputSchema");
+            return !schema.TryGetProperty("oneOf", out _) && !schema.TryGetProperty("allOf", out _);
+        }), "advertised tool schemas stay flat without top-level oneOf/allOf");
         foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" ? "Missing" : "Unknown");
         await Fails("pause_game", new { paused = 1 }, "paused");
         await Fails("step_frames", new { frames = 61 }, "frames");

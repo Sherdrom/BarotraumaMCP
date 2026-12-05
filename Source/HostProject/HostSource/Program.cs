@@ -11,6 +11,15 @@ bool initialized = false, ready = false;
 using var toolGate = new SemaphoreSlim(1);
 var pending = new List<Task>();
 var stdout = new object();
+// Keep tools/list schemas flat for MCP clients that reject top-level oneOf/allOf while Catalog.Validate enforces full combinations.
+var advertisedTools = Array.ConvertAll(Catalog.Tools, tool => new
+{
+    name = tool.GetProperty("name").GetString(),
+    description = tool.GetProperty("description").GetString(),
+    inputSchema = tool.GetProperty("inputSchema").EnumerateObject()
+        .Where(p => p.Name is not ("oneOf" or "allOf"))
+        .ToDictionary(p => p.Name, p => p.Value)
+});
 void Write(object packet)
 {
     string json = JsonSerializer.Serialize(packet);
@@ -67,7 +76,7 @@ while (await Console.In.ReadLineAsync() is { } line)
                     break;
                 case "ping": response = Result(empty); break;
                 case "initialize": response = Error(-32600, "Already initialized."); break;
-                case "tools/list" when ready: response = Result(new { tools = Catalog.Tools }); break;
+                case "tools/list" when ready: response = Result(new { tools = advertisedTools }); break;
                 case "tools/call" when ready:
                     string name = p.Text("name");
                     var a = p.TryGetProperty("arguments", out var argsValue) ? argsValue : empty;
