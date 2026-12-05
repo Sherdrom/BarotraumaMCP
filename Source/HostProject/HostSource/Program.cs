@@ -25,7 +25,12 @@ async Task RunTool(JsonElement id, string name, JsonElement args)
     try
     {
         object result;
-        try { Catalog.Validate(name, args); result = await (Catalog.ServerTarget(args) ? server : game).Call(name, Catalog.GameArguments(args)); }
+        try
+        {
+            Catalog.Validate(name, args);
+            result = name == "diff_entity" ? await GameHost.DiffEntities(server, game, args)
+                : await (Catalog.ServerTarget(args) ? server : game).Call(name, Catalog.GameArguments(args));
+        }
         catch (Exception ex) { result = GameHost.Text(ex.Message, true); }
         Write(new { jsonrpc = "2.0", id, result });
     }

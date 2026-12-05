@@ -21,7 +21,38 @@ internal sealed class HttpBridge : IDisposable
     private readonly CancellationTokenSource stopping = new();
     private readonly ConcurrentQueue<Action> pending = new();
     private readonly ConcurrentQueue<Action> frames = new();
-    public void Draw() { if (frames.TryDequeue(out var capture)) capture(); }
+#if CLIENT
+    private JsonElement frameArgs;
+    private Action<Exception?>? finishFrame;
+    private Action? restoreCamera;
+    private Exception? focusError;
+
+    public void BeginDraw() { if (frames.TryDequeue(out var begin)) begin(); }
+
+    internal void BeforeWorldDraw(Barotrauma.GameScreen screen)
+    {
+        if (finishFrame == null || !frameArgs.TryGetProperty("entityId", out _) || restoreCamera != null || focusError != null) return;
+        try { restoreCamera = Screenshot.Focus(screen, frameArgs); }
+        catch (Exception ex) { focusError = ex; }
+    }
+
+    internal void RestoreCamera() => Interlocked.Exchange(ref restoreCamera, null)?.Invoke();
+
+    public void Draw(Exception? error)
+    {
+        if (finishFrame == null) return;
+        if (frameArgs.TryGetProperty("entityId", out _) && restoreCamera == null)
+            error ??= focusError ?? new ApiError(409, "No running game screen rendered this frame.");
+        try { finishFrame(error); }
+        finally
+        {
+            RestoreCamera();
+            finishFrame = null;
+            frameArgs = default;
+            focusError = null;
+        }
+    }
+#endif
     private TcpListener? listener;
     private Task? loop;
 
@@ -93,9 +124,22 @@ internal sealed class HttpBridge : IDisposable
                 result.TrySetCanceled();
                 return;
             }
+#if CLIENT
+            if (name == "capture_screenshot")
+            {
+                frameArgs = body;
+                finishFrame = Complete;
+                return;
+            }
+#endif
+            Complete(null);
+        });
+        void Complete(Exception? error)
+        {
+            if (error != null) { result.TrySetException(error); return; }
             try { result.TrySetResult(execute(name, body)); }
             catch (Exception ex) { result.TrySetException(ex); }
-        });
+        }
         try
         {
             var value = await result.Task.ConfigureAwait(false);
@@ -156,6 +200,9 @@ internal sealed class HttpBridge : IDisposable
 
     public void Dispose()
     {
+#if CLIENT
+        Draw(new ObjectDisposedException(nameof(HttpBridge)));
+#endif
         stopping.Cancel();
         listener?.Stop();
         if (loop == null) stopping.Dispose();

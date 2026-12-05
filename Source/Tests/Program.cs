@@ -65,6 +65,7 @@ internal static class Program
         using var rpc = new HostClient(host, scratch, port);
         rpc.Handshake("2025-11-25").GetAwaiter().GetResult();
         rpc.CheckCatalog().GetAwaiter().GetResult();
+        HostClient.CheckTwoPeers(host, scratch).GetAwaiter().GetResult();
         var offline = rpc.Value("game_status").Result;
         Check(!offline.GetProperty("online").GetBoolean() && offline.GetProperty("approvalStatus").ValueKind == JsonValueKind.Null,
             "host available before game without attributing offline status to approval");
@@ -109,6 +110,32 @@ internal static class Program
         Check(build.GetProperty("exitCode").GetInt32() == 0 && build.GetProperty("elapsedMs").GetInt64() > 0, "offline build of real plugin project");
         rpc.Fails("build_mod", new { mod = "../Dummy" }, "folder").Wait();
         rpc.Fails("build_mod", new { mod = "Dummy", project = "../escape.csproj" }, "relative path").Wait();
+        File.WriteAllText(Path.Combine(dummy, "Dummy.sln"), """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Dummy", "Dummy.csproj", "{1BBD53C1-E993-4BEE-BABD-80DD206FD950}"
+            EndProject
+            Global
+                GlobalSection(SolutionConfigurationPlatforms) = preSolution
+                    Debug|Any CPU = Debug|Any CPU
+                EndGlobalSection
+                GlobalSection(ProjectConfigurationPlatforms) = postSolution
+                    {1BBD53C1-E993-4BEE-BABD-80DD206FD950}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+                    {1BBD53C1-E993-4BEE-BABD-80DD206FD950}.Debug|Any CPU.Build.0 = Debug|Any CPU
+                EndGlobalSection
+            EndGlobal
+            """);
+        File.WriteAllText(Path.Combine(dummy, "Dummy.slnf"), """{"solution":{"path":"Dummy.sln","projects":["Dummy.csproj"]}}""");
+        foreach (string project in new[] { "Dummy.sln", "Dummy.slnf" })
+        {
+            var dll = Path.Combine(dummy, "bin/Debug/net8.0/Dummy.dll");
+            File.Delete(dll);
+            Check(rpc.Value("build_mod", new { mod = "Dummy", project }).Result.GetProperty("exitCode").GetInt32() == 0 &&
+                File.Exists(dll), "offline build recreates dummy DLL through " + project);
+            rpc.Fails("build_mod", new { mod = "Dummy", project = "../" + project }, "relative path").Wait();
+            File.CreateSymbolicLink(Path.Combine(dummy, "linked-" + project), Path.Combine(dummy, project));
+            rpc.Fails("build_mod", new { mod = "Dummy", project = "linked-" + project }, "symbolic").Wait();
+        }
+        rpc.Fails("build_mod", new { mod = "Dummy", project = "Dummy.cs" }, ".csproj").Wait();
         Directory.CreateSymbolicLink("LocalMods/link", scratch);
         rpc.Fails("build_mod", new { mod = "link" }, "symbolic").Wait();
 
@@ -123,6 +150,9 @@ internal static class Program
         File.WriteAllText(blank, "<contentpackage name='SmokeCore' corepackage='true' gameversion='1.15.34.1'/>");
         var core = new CorePackage(XDocument.Load(blank), blank);
         typeof(ContentPackageManager.EnabledPackages).GetProperty("Core")!.SetValue(null, core);
+        File.WriteAllText("smoke-style.xml", "<style><GUIFrame/><GUIScrollBar><GUIFrameVertical/><GUIFrameHorizontal/></GUIScrollBar><GUIDropDown><GUIButton/></GUIDropDown></style>");
+        var styles = new UIStyleFile(core, ContentPath.FromRaw(core, Path.GetFullPath("smoke-style.xml")));
+        styles.LoadFile();
         var regular = (List<RegularPackage>)ContentPackageManager.EnabledPackages.Regular;
         regular.AddRange([mcp, target]);
         talent.LoadFile();
@@ -142,7 +172,7 @@ internal static class Program
                 Check(!rpc.Value("game_status").Result.GetProperty("online").GetBoolean(), "same stdio host remains usable after unload");
             }
         }
-        finally { dummyFile.UnloadFile(); talent.UnloadFile(); regular.Clear(); }
+        finally { dummyFile.UnloadFile(); talent.UnloadFile(); styles.UnloadFile(); regular.Clear(); }
     }
 
     private static void CheckApproval(HostClient rpc, string pkgDir)
@@ -248,15 +278,40 @@ internal static class Program
             var plugin = dispatch.DeclaringType.GetField("active", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
             var weak = new WeakReference(AssemblyLoadContext.GetLoadContext(asm), true);
             var bridge = plugin.GetType().GetField("bridge", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
-            var draw = bridge.GetType().GetMethod("Draw")!.CreateDelegate<Action>(bridge);
+            var beginDraw = AccessTools.Method(plugin.GetType(), "BeginDraw").CreateDelegate<Action>();
+            var worldDraw = AccessTools.Method(plugin.GetType(), "BeforeWorldDraw").CreateDelegate<Action<GameScreen>>();
+            var endDraw = AccessTools.Method(plugin.GetType(), "OnDraw").CreateDelegate<Action>();
+            var failDraw = AccessTools.Method(plugin.GetType(), "DrawFailed").CreateDelegate<Action<Exception>>();
+            bool failFocusedDraw = false;
+            void Draw()
+            {
+                beginDraw();
+                if (Screen.Selected is GameScreen screen)
+                {
+                    var original = screen.Cam;
+                    worldDraw(screen);
+                    if (screen.Cam != original)
+                    {
+                        // GameScreen.Draw starts by interpolating the camera again.
+                        screen.Cam.UpdateTransform(true, false);
+                        if (failFocusedDraw)
+                        {
+                            failFocusedDraw = false;
+                            failDraw(new InvalidOperationException("draw fixture interrupted"));
+                            return;
+                        }
+                    }
+                }
+                endDraw();
+            }
             void Pump(Task task)
             {
-                while (!task.IsCompleted) { begin(); TickNativeHooks(); tick(); draw(); Thread.Sleep(3); }
+                while (!task.IsCompleted) { begin(); TickNativeHooks(); tick(); Draw(); Thread.Sleep(3); }
                 task.GetAwaiter().GetResult();
             }
             var status = rpc.Value("game_status"); Pump(status);
             Check(status.Result.GetProperty("online").GetBoolean() && status.Result.GetProperty("health").GetProperty("mainMenu").GetBoolean(), "real plugin health through stdio");
-            var history = rpc.Value("get_console_logs", new { limit = 200 }); Pump(history);
+            var history = rpc.Value("get_console_logs", new { limit = 200, query = marker }); Pump(history);
             var early = history.Result.GetProperty("entries").EnumerateArray().Where(e => e.GetProperty("text").GetString()!.StartsWith(marker)).ToArray();
             Check(early.Length == 2 && early[0].GetProperty("text").ValueEquals(marker + "-history") && early[0].GetProperty("level").ValueEquals("warning")
                 && early[1].GetProperty("text").ValueEquals(marker + "-pending") && early[1].GetProperty("level").ValueEquals("error"),
@@ -268,15 +323,29 @@ internal static class Program
                 var execute = (Func<string, JsonElement, object>)field.GetValue(bridge)!;
                 int captures = 0;
                 var encode = asm.GetType("BarotraumaMCP.Screenshot")!.GetMethod("Encode", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var ui = AccessTools.Field(plugin.GetType(), "ui").GetValue(plugin);
+                var region = AccessTools.Method(asm.GetType("BarotraumaMCP.Screenshot"), "Region");
                 field.SetValue(bridge, (Func<string, JsonElement, object>)((tool, a) =>
                 {
                     if (tool != "capture_screenshot") return execute(tool, a);
                     captures++;
+                    if (a.TryGetProperty("nodeId", out _))
+                    {
+                        var rect = (Rectangle)region.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [a, ui, new Rectangle(0, 0, 32, 24)], null)!;
+                        return encode.Invoke(null, [new Color[rect.Width * rect.Height], rect.Width, rect.Height, a, pkgDir])!;
+                    }
+                    if (a.TryGetProperty("entityId", out var entity))
+                    {
+                        var camera = Screen.Selected.Cam;
+                        var target = Entity.FindEntityByID(entity.GetUInt16());
+                        Check(camera.Position == target.WorldPosition && camera.Zoom == 4 &&
+                            camera.WorldToScreen(target.WorldPosition) == new Vector2(160, 120), "entity centered in interpolated draw matrix at requested zoom");
+                    }
                     return encode.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [new[] { Color.Red, Color.Green, Color.Blue, Color.Yellow }, 4, 1, a, pkgDir], null)!;
                 }));
                 // Don't pump Draw until the first capture has already expired.
                 rpc.CheckPingDuringCapture().GetAwaiter().GetResult();
-                draw();
+                Draw();
                 Check(captures == 0, "expired frame request discarded");
                 string path = Path.Combine(pkgDir, "fixture.png");
                 var img = rpc.Call("capture_screenshot", new { max_side = 2, save_path = path });
@@ -286,6 +355,7 @@ internal static class Program
                 Pump(rpc.Fails("capture_screenshot", new { save_path = path }, "exist"));
                 Pump(rpc.Fails("capture_screenshot", new { save_path = Path.Combine(dummy, "outside.png") }, "inside this mod"));
                 Pump(rpc.Fails("capture_screenshot", new { save_path = Path.Combine(pkgDir, "bin/through-link.png") }, "symbolic"));
+                ScreenshotTargets(rpc, Pump, path, () => failFocusedDraw = true);
                 field.SetValue(bridge, execute);
             }
             PhaseTwo.Run(asm, rpc, Pump, tick, full);
@@ -302,6 +372,67 @@ internal static class Program
             try { client.Connect(IPAddress.Loopback, port); throw new Exception("Port still open."); }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused) { Check(true, "unloaded port refused connections"); }
         }
+    }
+
+    private static void ScreenshotTargets(HostClient rpc, Action<Task> pump, string existingPath, Action interruptDraw)
+    {
+        var frame = new GUIFrame(new RectTransform(new Point(20, 10), isFixedSize: true), style: null);
+        GUIMessageBox.MessageBoxes.Add(frame);
+        try
+        {
+            var inspect = rpc.Value("inspect_ui", new { query = "GUIFrame" });
+            pump(inspect);
+            int nodeId = inspect.Result.GetProperty("nodes")[0].GetProperty("nodeId").GetInt32();
+            frame.RectTransform.AbsoluteOffset = new Point(2, 1);
+            var shot = rpc.Call("capture_screenshot", new { nodeId });
+            pump(shot);
+            var meta = JsonSerializer.Deserialize<JsonElement>(shot.Result.GetProperty("content")[1].GetProperty("text").GetString()!);
+            var bounds = frame.Rect; bounds.Inflate(8, 8);
+            var clipped = Rectangle.Intersect(bounds, new Rectangle(0, 0, 32, 24));
+            Check(meta.GetProperty("width").GetInt32() == clipped.Width && meta.GetProperty("height").GetInt32() == clipped.Height,
+                "node screenshot uses live bounds, default padding and backbuffer clipping");
+            frame.Visible = false; pump(rpc.Fails("capture_screenshot", new { nodeId }, "409"));
+            frame.Visible = true; GUIMessageBox.MessageBoxes.Remove(frame);
+            pump(rpc.Fails("capture_screenshot", new { nodeId }, "409"));
+            pump(rpc.Fails("capture_screenshot", new { nodeId = int.MaxValue }, "404"));
+        }
+        finally { GUIMessageBox.MessageBoxes.Remove(frame); }
+
+        const ushort entityId = 60533;
+        pump(rpc.Fails("capture_screenshot", new { entityId }, "409"));
+        var screen = (GameScreen)RuntimeHelpers.GetUninitializedObject(typeof(GameScreen));
+        var camera = (Camera)RuntimeHelpers.GetUninitializedObject(typeof(Camera));
+        camera.AutoUpdateToScreenResolution = false;
+        camera.MinZoom = 0.1f; camera.MaxZoom = 2; camera.SetResolution(new Point(320, 240));
+        camera.Position = new Vector2(-30, 20); camera.Zoom = 1; camera.UpdateTransform(false, false);
+        camera.Position = Vector2.One; camera.Zoom = 1.5f;
+        camera.UpdateTransform(true, false);
+        var transform = camera.Transform;
+        AccessTools.Field(typeof(GameScreen), "cam").SetValue(screen, camera);
+        var session = (GameSession)RuntimeHelpers.GetUninitializedObject(typeof(GameSession));
+        typeof(GameSession).GetProperty("IsRunning")!.SetValue(session, true);
+        GameMain.GameSession = session;
+        typeof(Screen).GetProperty(nameof(Screen.Selected))!.SetValue(null, screen);
+        var entities = (Dictionary<ushort, Entity>)AccessTools.Field(typeof(Entity), "dictionary").GetValue(null)!;
+        var hull = (Hull)RuntimeHelpers.GetUninitializedObject(typeof(Hull));
+        AccessTools.Field(typeof(MapEntity), "rect").SetValue(hull, new Rectangle(780, 400, 40, 20));
+        entities.Add(entityId, hull);
+        try
+        {
+            pump(rpc.Value("pause_game", new { paused = true }));
+            var shot = rpc.Call("capture_screenshot", new { entityId, zoom = 4 });
+            pump(shot);
+            Check(!shot.Result.GetProperty("isError").GetBoolean(), "focused screenshot returns PNG while paused");
+            pump(rpc.Fails("capture_screenshot", new { entityId, zoom = 4, save_path = existingPath }, "exist"));
+            interruptDraw();
+            pump(rpc.Fails("capture_screenshot", new { entityId, zoom = 4 }, "draw fixture interrupted"));
+            Check(screen.Cam == camera && camera.Position == Vector2.One && camera.Zoom == 1.5f && camera.Transform == transform &&
+                camera.MaxZoom == 2 && GameMain.GameSession.RoundDuration == 0, "original camera and paused simulation restored after success, capture failure and interrupted draw");
+            typeof(Entity).GetProperty("Removed")!.SetValue(hull, true);
+            pump(rpc.Fails("capture_screenshot", new { entityId }, "404"));
+            pump(rpc.Value("pause_game", new { paused = false }));
+        }
+        finally { entities.Remove(entityId); PhaseTwo.RestoreMenu(); }
     }
 
     private static async Task Online(HostClient rpc, int port, string dummy)
@@ -324,12 +455,27 @@ internal static class Program
         var message = native.GetMethod("NewMessage", BindingFlags.NonPublic | BindingFlags.Static, [typeof(string), typeof(Color), typeof(bool), typeof(bool)])!;
         message.Invoke(null, ["red fixture", Color.Red, false, true]);
         message.Invoke(null, ["yellow fixture", Color.Yellow, false, false]);
-        var red = await rpc.Value("get_console_logs", new { since, level = "error" });
-        var yellow = await rpc.Value("get_console_logs", new { since, level = "warning" });
+        message.Invoke(null, ["yellow other", Color.Yellow, false, false]);
+        message.Invoke(null, ["yellow fixture two", Color.Yellow, false, false]);
+        for (int i = 0; i < 620; i++) message.Invoke(null, ["info flood " + i, Color.White, false, false]);
+        var all = await rpc.Value("get_console_logs", new { since, query = "red fixture" });
+        Check(all.GetProperty("truncated").GetBoolean() && all.GetProperty("entries").GetArrayLength() == 0, "info flood evicts old entries from the full ring");
+        var red = await rpc.Value("get_console_logs", new { since, level = "error", query = "FIXTURE" });
+        var firstPage = await rpc.Value("get_console_logs", new { since, level = "warning", query = "FiXtUrE", limit = 1 });
+        var yellow = await rpc.Value("get_console_logs", new { since = firstPage.GetProperty("seq"), level = "warning", query = "FIXTURE", limit = 1 });
+        Check(firstPage.GetProperty("more").GetBoolean() && !firstPage.GetProperty("truncated").GetBoolean() &&
+            firstPage.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture") &&
+            firstPage.GetProperty("seq").GetInt64() == firstPage.GetProperty("entries")[0].GetProperty("seq").GetInt64() &&
+            !yellow.GetProperty("more").GetBoolean() && yellow.GetProperty("seq").GetInt64() == all.GetProperty("seq").GetInt64(),
+            "reserved warning ring survives 620 info lines, filters and paginates on the global sequence");
         Check(red.GetProperty("entries").GetArrayLength() == 1 && red.GetProperty("entries")[0].GetProperty("text").ValueEquals("red fixture") &&
-            yellow.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture"), "native console capture, severity and cursor");
+            yellow.GetProperty("entries")[0].GetProperty("text").ValueEquals("yellow fixture two"), "native console capture, severity and cursor");
         var later = await rpc.Value("get_console_logs", new { since = yellow.GetProperty("seq") });
         Check(later.GetProperty("entries").GetArrayLength() == 0, "incremental log cursor excludes prior entries");
+        for (int i = 0; i < 256; i++) message.Invoke(null, ["warning flood " + i, Color.Yellow, false, false]);
+        var evicted = await rpc.Value("get_console_logs", new { since, level = "error", query = "red fixture" });
+        Check(evicted.GetProperty("truncated").GetBoolean() && evicted.GetProperty("entries").GetArrayLength() == 0,
+            "reserved ring reports severity eviction after 256 newer diagnostics");
         var talent = await rpc.Value("inspect_prefab", new { category = "talent", identifier = "smoketalent" });
         Check(talent[0].GetProperty("package").ValueEquals("Dummy") && talent[0].GetProperty("path").GetString()!.EndsWith("Talent.xml"), "effective native prefab and source");
         Check((await rpc.Value("inspect_entity", new { query = "missing" })).GetArrayLength() == 0, "empty entity search");

@@ -15,7 +15,6 @@
   <Import Project="..\SharedProject\SharedItems.props" />
 
   <ItemGroup>
-    <Compile Include="..\HostProject\HostSource\Catalog.cs" Link="Catalog.cs" />
     <None Remove="*.csproj;*.props" />
   </ItemGroup>
 

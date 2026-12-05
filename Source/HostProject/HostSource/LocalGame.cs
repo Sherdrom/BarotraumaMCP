@@ -187,8 +187,8 @@ internal sealed class LocalGame(bool server, string platform)
         if (a.TryGetProperty("project", out _))
         {
             string path = Paths.Within(folder, a.Text("project"));
-            return path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && File.Exists(path) ? path :
-                throw new ArgumentException("Expected an existing .csproj inside the target mod.");
+            return File.Exists(path) && Path.GetExtension(path).ToLowerInvariant() is (".csproj" or ".sln" or ".slnf") ? path :
+                throw new ArgumentException("Expected an existing .csproj, .sln or .slnf inside the target mod.");
         }
         IEnumerable<string> Projects(DirectoryInfo dir)
         {

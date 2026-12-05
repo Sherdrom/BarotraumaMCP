@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Xml.Linq;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Barotrauma.Plugins;
@@ -35,25 +36,70 @@ internal static class Inspect
     internal static object Prefabs(JsonElement a)
     {
         string q = a.Text("identifier");
-        IEnumerable<Prefab> prefabs = a.Text("category") switch
+        int limit = a.Int("limit", 10, 1, 50);
+        bool xml = a.Flag("include_xml");
+        return a.Text("category") switch
         {
-            "item" => ItemPrefab.Prefabs, "character" => CharacterPrefab.Prefabs,
-            "affliction" => AfflictionPrefab.Prefabs, "talent" => TalentPrefab.TalentPrefabs,
+            "item" => Read(ItemPrefab.Prefabs), "character" => Read(CharacterPrefab.Prefabs),
+            "affliction" => Read(AfflictionPrefab.Prefabs), "talent" => Read(TalentPrefab.TalentPrefabs),
+            "structure" => Read(StructurePrefab.Prefabs), "job" => Read(JobPrefab.Prefabs), "event" => Read(EventPrefab.Prefabs),
+            "submarine" => SubmarineInfo.SavedSubmarines.Where(s => Matches(s.Name, q) || Matches(s.DisplayName?.Value, q))
+                .OrderByDescending(s => s.Name.Equals(q, StringComparison.OrdinalIgnoreCase)).Take(limit)
+                .Select(s => Row(s.Name, s.DisplayName?.Value ?? s.Name, s.FindPackage()?.Name, s.FilePath,
+                    new { type = s.Type.ToString(), price = s.Price }, [], null)).ToArray(),
             _ => throw new ArgumentException("Unknown prefab category.")
         };
-        return prefabs.Select(p => (p, name: p switch
+
+        object[] Read<T>(PrefabCollection<T> collection) where T : Prefab
         {
-            ItemPrefab i => i.Name.Value, CharacterPrefab c => c.Name, AfflictionPrefab f => f.Name.Value,
-            TalentPrefab t => t.DisplayName.Value, _ => p.Identifier.Value
-        })).Where(x => Matches(x.p.Identifier.Value, q) || Matches(x.name, q))
-          .OrderByDescending(x => x.p.Identifier.Value.Equals(q, StringComparison.OrdinalIgnoreCase))
-          .Take(a.Int("limit", 10, 1, 50)).Select(x => new { identifier = x.p.Identifier.Value, x.name, package = x.p.ContentPackage?.Name,
-              path = x.p.FilePath.Value, summary = (object?)(x.p switch
-              {
-                  ItemPrefab i => (object)new { maxStackSize = i.MaxStackSize, category = i.Category.ToString() },
-                  CharacterPrefab c => new { group = c.Group.Value }, AfflictionPrefab f => new { maxStrength = f.MaxStrength },
-                  TalentPrefab t => new { description = Arguments.Short(t.Description?.Value, 512) }, _ => null
-              }) }).ToArray();
+            var hits = collection.Select(p => (p, name: p switch
+            {
+                ItemPrefab i => i.Name.Value, CharacterPrefab c => c.Name, AfflictionPrefab f => f.Name.Value,
+                TalentPrefab t => t.DisplayName.Value, StructurePrefab s => s.Name.Value, JobPrefab j => j.Name.Value,
+                EventPrefab e => e.Name?.Value ?? e.Identifier.Value, _ => p.Identifier.Value
+            })).Where(x => Matches(x.p.Identifier.Value, q) || Matches(x.name, q))
+              .OrderByDescending(x => x.p.Identifier.Value.Equals(q, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray();
+            var ids = hits.Select(x => x.p.Identifier).ToHashSet();
+            var chains = collection.AllPrefabs.Where(kv => ids.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+            return hits.Select(x =>
+            {
+                var selector = chains[x.p.Identifier];
+                var chain = selector.OrderBy(p => p == selector.BasePrefab)
+                    .Select(p => new { package = p.ContentPackage?.Name, path = p.FilePath.Value }).ToArray();
+                object? summary = x.p switch
+                {
+                    ItemPrefab i => new { maxStackSize = i.MaxStackSize, category = i.Category.ToString() },
+                    CharacterPrefab c => new { group = c.Group.Value }, AfflictionPrefab f => new { maxStrength = f.MaxStrength },
+                    TalentPrefab t => new { description = Arguments.Short(t.Description?.Value, 512) },
+                    StructurePrefab s => new { health = s.Health }, JobPrefab j => new { maxNumber = j.MaxNumber },
+                    EventPrefab e => new { type = e.EventType?.Name }, _ => null
+                };
+                ContentXElement? element = !xml ? null : x.p switch
+                {
+                    // ConfigElement contains inherited XML for variants. Keep the active declaration itself.
+                    ItemPrefab or CharacterPrefab => (ContentXElement?)AccessTools.Field(x.p.GetType(), "originalElement").GetValue(x.p),
+                    TalentPrefab t => t.ConfigElement,
+                    StructurePrefab s => s.ConfigElement, JobPrefab j => j.Element, EventPrefab e => e.ConfigElement,
+                    AfflictionPrefab f => (ContentXElement?)AccessTools.Field(typeof(AfflictionPrefab), "configElement").GetValue(f),
+                    _ => null
+                };
+                return Row(x.p.Identifier.Value, x.name, x.p.ContentPackage?.Name, x.p.FilePath.Value, summary,
+                    chain.Length > 1 ? chain : [], element);
+            }).ToArray();
+        }
+
+        object Row(string identifier, string name, string? package, string path, object? summary, object[] overrides, ContentXElement? element)
+        {
+            var row = new Dictionary<string, object?> { ["identifier"] = identifier, ["name"] = name, ["package"] = package,
+                ["path"] = path, ["summary"] = summary, ["overrides"] = overrides };
+            if (xml)
+            {
+                string? source = element?.Element.ToString(SaveOptions.DisableFormatting);
+                row["xml"] = source?.Length > 4000 ? source[..(char.IsHighSurrogate(source[3999]) ? 3999 : 4000)] : source;
+                row["xmlTruncated"] = source?.Length > 4000;
+            }
+            return row;
+        }
     }
 
     internal static object Entities(JsonElement a)
@@ -71,16 +117,112 @@ internal static class Inspect
             entities = Item.ItemList.Cast<Entity>().Concat(Character.CharacterList).Concat(Hull.HullList)
                 .Where(e => !e.Removed && (Matches(Name(e), q) || Matches(Identifier(e), q) || (e is Hull h && Matches(h.RoomName, q))));
         }
+        bool full = a.Text("detail", "summary") == "full";
         return entities.Take(a.Int("limit", 5, 1, 20)).Select(e => new { id = e.ID, type = e.GetType().Name,
-            identifier = Identifier(e), name = Name(e), position = XY(e.WorldPosition),
-            details = e switch
-            {
-                Item i => (object)new { condition = i.Condition, quality = i.Quality, container = i.ParentInventory?.Owner?.ID,
-                    components = i.Components.Select(Component).ToArray() },
-                Character c => new { team = c.TeamID.ToString(), health = c.Vitality, dead = c.IsDead, hull = c.CurrentHull?.ID },
-                Hull room => new { water = room.WaterPercentage, oxygen = room.OxygenPercentage }, _ => null
-            } }).ToArray();
+            identifier = Identifier(e), name = Name(e), position = XY(e.WorldPosition), details = Details(e, full) }).ToArray();
     }
+
+    internal static int OpenGaps(Hull h) => h.ConnectedGaps.Count(g => g.Open > 0 && !g.Removed);
+
+    private static object Details(Entity e, bool full)
+    {
+        var details = new Dictionary<string, object?>();
+        switch (e)
+        {
+            case Hull h:
+                details["water"] = h.WaterPercentage;
+                details["oxygen"] = h.OxygenPercentage;
+                if (!full) break;
+                details["fireCount"] = h.FireCount;
+                details["fires"] = h.FireSources.Take(16).Select(f => new { position = XY(f.WorldPosition), size = XY(f.Size) }).ToArray();
+                details["gapCount"] = h.ConnectedGaps.Count;
+                details["openGaps"] = OpenGaps(h);
+                details["lethalPressure"] = h.LethalPressure;
+                break;
+            case Item i:
+                details["condition"] = i.Condition;
+                details["quality"] = i.Quality;
+                details["container"] = i.ParentInventory?.Owner?.ID;
+                details["components"] = i.Components.Select(Component).ToArray();
+                if (full && i.GetComponent<ConnectionPanel>() is { } panel)
+                    details["connections"] = panel.Connections.Take(64).Select(c => new
+                    {
+                        name = c.Name, isOutput = c.IsOutput,
+                        recipients = c.Recipients.Take(64).Select(r => new { itemId = r.Item.ID, itemName = r.Item.Name, connection = r.Name }).ToArray(),
+                        lastSignal = (c.IsOutput ? c.LastSentSignal : c.LastReceivedSignal).value is { } signal ? Arguments.Short(signal, 256) : null
+                    }).ToArray();
+                break;
+            case Character c:
+                details["team"] = c.TeamID.ToString();
+                details["health"] = c.Vitality;
+                details["dead"] = c.IsDead;
+                details["hull"] = c.CurrentHull?.ID;
+                if (!full) break;
+                details["vitality"] = c.Vitality;
+                details["maxVitality"] = c.CharacterHealth.MaxVitality;
+                details["oxygen"] = c.Oxygen;
+                details["bloodloss"] = c.Bloodloss;
+                details["stun"] = c.Stun;
+                details["unconscious"] = c.IsUnconscious;
+                details["afflictions"] = c.CharacterHealth.GetAllAfflictions().Where(f => f.Strength > 0).OrderByDescending(f => f.Strength)
+                    .Select(f => new { identifier = f.Prefab.Identifier.Value, strength = f.Strength, maxStrength = f.Prefab.MaxStrength }).ToArray();
+                details["heldItems"] = c.HeldItems.Select(i => new { id = i.ID, identifier = Identifier(i), name = i.Name }).ToArray();
+                details["inventory"] = c.Inventory is { } inv ? Enumerable.Range(0, inv.Capacity).SelectMany(slot => inv.GetItemsAt(slot)
+                    .Select(i => new { slot, slotType = inv.SlotTypes[slot].ToString(), id = i.ID, identifier = Identifier(i), name = i.Name, condition = i.Condition })).Take(64).ToArray() : [];
+                if (c.AIController is { } ai)
+                    details["ai"] = new { enabled = ai.Enabled, type = ai.GetType().Name, objective = ai switch
+                    {
+                        HumanAIController human => human.ObjectiveManager?.CurrentObjective?.Identifier.Value,
+                        EnemyAIController enemy => enemy.State.ToString(), _ => null
+                    } };
+                break;
+        }
+        return details;
+    }
+
+    internal static object Snapshots(JsonElement a) => Catalog.EntityIds(a).Distinct()
+        .Select(Entity.FindEntityByID).Where(e => e is (Item or Character or Hull) && !e.Removed)
+        .Select(e =>
+        {
+            var snapshot = new Dictionary<string, object?> { ["id"] = e.ID, ["type"] = e.GetType().Name,
+                ["identifier"] = Identifier(e), ["position"] = XY(e.WorldPosition) };
+            switch (e)
+            {
+                case Item i:
+                    snapshot["condition"] = i.Condition;
+                    snapshot["quality"] = i.Quality;
+                    snapshot["container"] = i.ParentInventory?.Owner?.ID;
+                    snapshot["contained"] = i.Components.OfType<ItemContainer>().SelectMany(c => c.Inventory.AllItems)
+                        .Select(item => item.ID).Distinct().Order().ToArray();
+                    snapshot["components"] = i.Components.Select(c => c switch
+                    {
+                        Door door => (object)new { type = "Door", open = door.IsOpen },
+                        Pump pump => new { type = "Pump", on = pump.IsOn, flow = pump.FlowPercentage },
+                        Engine engine => new { type = "Engine", force = engine.Force },
+                        LightComponent light => new { type = "LightComponent", on = light.IsOn },
+                        PowerContainer battery => new { type = "PowerContainer", charge = battery.Charge, rechargeSpeed = battery.RechargeSpeed },
+                        Reactor reactor => new { type = "Reactor", fissionRate = reactor.FissionRate, turbineOutput = reactor.TurbineOutput },
+                        ItemContainer container => new { type = "ItemContainer", autoFill = container.AutoFill },
+                        _ => null
+                    }).Where(c => c != null).ToArray();
+                    break;
+                case Character c:
+                    snapshot["team"] = c.TeamID.ToString();
+                    snapshot["health"] = c.Vitality;
+                    snapshot["dead"] = c.IsDead;
+                    snapshot["unconscious"] = c.IsUnconscious;
+                    snapshot["hull"] = c.CurrentHull?.ID;
+                    snapshot["heldItems"] = c.HeldItems.Select(i => i.ID).Distinct().Order().ToArray();
+                    snapshot["afflictions"] = c.CharacterHealth.GetAllAfflictions().Where(f => f.Strength > 0)
+                        .GroupBy(f => f.Prefab.Identifier.Value).ToDictionary(g => g.Key, g => g.Sum(f => f.Strength));
+                    break;
+                case Hull h:
+                    snapshot["water"] = h.WaterPercentage;
+                    snapshot["oxygen"] = h.OxygenPercentage;
+                    break;
+            }
+            return snapshot;
+        }).ToArray();
 
     private static string Name(Entity e) => e switch { Item i => i.Name, Character c => c.Name, Hull h => h.DisplayName?.Value ?? h.RoomName, _ => "" };
 

@@ -12,8 +12,9 @@ public sealed class Plugin : IBarotraumaPlugin
     internal static Plugin? Active => active;
     internal readonly Simulation Time = new();
     internal readonly Telemetry Stats = new();
-#if CLIENT
     internal readonly TestInput Input = new();
+#if CLIENT
+    private static readonly System.Reflection.FieldInfo WaitForKeyHit = AccessTools.Field(typeof(GameMain), "waitForKeyHit");
     private readonly UiTools ui = new();
     internal bool Driving => Time.Paused || Input.Active && Simulation.InWorld;
 #endif
@@ -41,6 +42,17 @@ public sealed class Plugin : IBarotraumaPlugin
             var hooks = PluginServiceProvider.GetService<ISimpleHookService>();
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(Time.EndFixedStep);
             hooks.RegisterHook<PluginRoundEndedDelegate>(_ => EndSession());
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Control), [typeof(float), typeof(Camera)]),
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.AfterControl)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.DoInteractionUpdate)),
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeInteraction)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Update), [typeof(float), typeof(Camera)]),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.EndActorUpdate)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyHit), [typeof(InputType)]),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyHit)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyDown), [typeof(InputType)]),
+                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyDown)));
 #if SERVER
             hooks.RegisterHook<PluginOnPreUpdateDelegate>(_ => BeforeUpdate());
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(_ => Stats.EndUpdate());
@@ -48,17 +60,24 @@ public sealed class Plugin : IBarotraumaPlugin
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(OnServerConsoleUpdate)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameScreen), nameof(GameScreen.Update)),
                 prefix: new HarmonyMethod(typeof(Simulation), nameof(Simulation.BeforeWorldUpdate)));
+            harmony.Patch(AccessTools.PropertySetter(typeof(Character), nameof(Character.Enabled)),
+                prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeepActorEnabled)));
 #else
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Draw", [typeof(GameTime)]),
-                postfix: new HarmonyMethod(typeof(Plugin), nameof(OnDraw)));
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(BeginDraw)),
+                postfix: new HarmonyMethod(typeof(Plugin), nameof(OnDraw)),
+                finalizer: new HarmonyMethod(typeof(Plugin), nameof(DrawFailed)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(GameScreen), nameof(GameScreen.Draw)),
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeWorldDraw)));
             // The native update-hook enumerator can still hold the target mod's delegate until Update returns.
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Update", [typeof(GameTime)]),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeUpdate)), postfix: new HarmonyMethod(typeof(Plugin), nameof(OnUpdate)),
                 transpiler: new HarmonyMethod(typeof(Simulation), nameof(Simulation.UpdateLoop)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.Control), [typeof(float), typeof(Camera)]),
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain).Assembly.GetType("Barotrauma.Networking.LidgrenClientPeer"), "SendPassword"),
+                prefix: new HarmonyMethod(typeof(Multiplayer), nameof(Multiplayer.SupplyPassword)));
+            // Client UpdateNetInput runs before Character.Control; override CursorPosition first so MP input packets carry the aimed angle.
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), "UpdateNetInput"),
                 prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), nameof(Character.IsKeyDown), [typeof(InputType)]),
-                postfix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.KeyDown)));
 #endif
             bridge.Start(port);
         }
@@ -70,19 +89,29 @@ public sealed class Plugin : IBarotraumaPlugin
     // Dispatch outside native hook enumeration so unloading another mod releases its delegates.
     private static void OnServerConsoleUpdate() => OnUpdate();
 #else
-    private static void OnDraw() { active?.Stats.Draw(); active?.bridge?.Draw(); }
+    private static void BeginDraw() => active?.bridge?.BeginDraw();
+    private static void BeforeWorldDraw(GameScreen __instance) => active?.bridge?.BeforeWorldDraw(__instance);
+    private static void OnDraw() { active?.bridge?.Draw(null); active?.Stats.Draw(); }
+    private static void DrawFailed(Exception? __exception) { if (__exception != null) active?.bridge?.Draw(__exception); }
 #endif
-    private static void BeforeUpdate() => active?.Stats.BeginUpdate();
+    private static void BeforeUpdate()
+    {
+        active?.Stats.BeginUpdate();
+#if CLIENT
+        // Clear the native press-any-key gate once loading finishes so unattended cold launches enter the menu.
+        if (GameMain.Instance is { LoadingScreenOpen: true } && GameMain.TitleScreen is { LoadState: >= 100f, PlayingSplashScreen: false })
+            WaitForKeyHit.SetValue(null, false);
+#endif
+    }
     private static void OnUpdate()
     {
         if (active is not { } plugin) return;
 #if CLIENT
         plugin.Stats.EndUpdate();
+        Multiplayer.CheckPassword();
 #endif
         plugin.Time.Check();
-#if CLIENT
         plugin.Input.Check();
-#endif
         plugin.Stats.Check();
         plugin.bridge?.Update();
     }
@@ -92,40 +121,60 @@ public sealed class Plugin : IBarotraumaPlugin
     internal static bool AtMenu => GameMain.Server != null && Screen.Selected == GameMain.NetLobbyScreen && GameMain.GameSession?.IsRunning != true;
 #else
     internal static bool InRound => GameMain.GameSession?.IsRunning == true;
-    internal static bool AtMenu => Screen.Selected is MainMenuScreen && !InRound && GameMain.IsSingleplayer;
+    internal static bool AtMenu => Screen.Selected is MainMenuScreen && !InRound && GameMain.IsSingleplayer && GameMain.Instance?.LoadingScreenOpen != true;
 #endif
 
     private object Execute(string name, JsonElement a) => name switch
     {
         "health" => new { alive = true, pid = Environment.ProcessId, screen = Screen.Selected?.GetType().Name, inRound = InRound,
-            mainMenu = AtMenu, pendingLogs = logs.Unread, seq = logs.Latest },
+            isMultiplayer = GameMain.NetworkMember != null, connected = Multiplayer.Connected, connecting = Multiplayer.Connecting,
+            localCharacterId = Multiplayer.LocalCharacterId, clientCount = Multiplayer.Count, mainMenu = AtMenu, pendingLogs = logs.Unread, seq = logs.Latest },
+        "multiplayer" => MultiplayerAction(a),
+        "diff_entity" => Inspect.Snapshots(a),
         "get_console_logs" => logs.Read(a),
         "list_mods" => ModTools.List(),
         "plugin_unload" or "plugin_load" => ModTools.Change(name, a.Text("mod"), workspace, logs),
         "list_harmony_patches" => Inspect.Patches(a),
         "inspect_prefab" => Inspect.Prefabs(a),
         "inspect_entity" => Inspect.Entities(a),
-#if CLIENT
         "control_character" => Input.Command(a, harmony!),
-        "capture_screenshot" => Screenshot.Capture(a, workspace),
+#if CLIENT
+        "capture_screenshot" => Screenshot.Capture(a, workspace, ui, bridge!.RestoreCamera),
         "inspect_ui" => ui.Inspect(a),
-        "click_ui" => ui.Click(a),
+        "interact_ui" => ui.Interact(a),
 #endif
         "pause_game" => Time.Pause(a),
         "step_frames" => Time.Step(a),
         "get_perf_stats" => Stats.Perf(),
         "combat_metrics" => Stats.Command(a, harmony!),
-        "set_character_state" or "cleanup_entities" or "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
+        "set_hull_state" or "set_character_state" or "cleanup_entities" or "start_sub_test" or "end_round" or "spawn_item" or "spawn_character" or "set_component_field" or "run_console_command"
             => Sandbox.Execute(name, a, logs),
         _ => throw new ApiError(404, "Unknown game tool.")
     };
 
+    private object MultiplayerAction(JsonElement a)
+    {
+        string action = a.Text("action");
+        if (action == "clients") return Multiplayer.Clients();
+#if CLIENT
+        if (action == "connect") return Multiplayer.Connect(a);
+        bool disconnected = GameMain.Client != null;
+        if (disconnected)
+        {
+            EndSession();
+            Multiplayer.ClearPassword();
+            GameMain.QuitToMainMenu(save: false);
+        }
+        return new { disconnected, connected = Multiplayer.Connected, mainMenu = AtMenu };
+#else
+        throw new ApiError(409, "Connect and disconnect require a graphical client.");
+#endif
+    }
+
     private void EndSession()
     {
         Time.Clear();
-#if CLIENT
         Input.Stop();
-#endif
         Stats.Stop();
     }
 
@@ -133,6 +182,7 @@ public sealed class Plugin : IBarotraumaPlugin
     {
         EndSession();
 #if CLIENT
+        Multiplayer.ClearPassword();
         ui.Clear();
 #endif
         logs.Stop();

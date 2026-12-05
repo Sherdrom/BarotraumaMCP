@@ -12,7 +12,7 @@
   <Import Project="..\BuildData.props" />
 
   <ItemGroup>
-    <Compile Include="../SharedProject/SharedSource/*.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../SharedProject/SharedSource/*.cs" Link="SharedSource/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <Target Name="CopyFiles" AfterTargets="Build">

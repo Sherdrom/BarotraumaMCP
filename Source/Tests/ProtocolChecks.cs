@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using System.Buffers.Binary;
@@ -73,28 +75,90 @@ internal sealed class HostClient : IDisposable
     {
         var list = await Rpc("tools/list", new { });
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
-        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state cleanup_entities plugin_unload plugin_load";
-        const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics click_ui";
-        Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 29 dev tool schemas advertised");
+        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state set_hull_state cleanup_entities plugin_unload plugin_load";
+        const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics interact_ui";
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity").Split(' ').Order()), "all 32 dev tool schemas advertised");
         Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
         {
             var schema = t.GetProperty("inputSchema");
             return !schema.TryGetProperty("oneOf", out _) && !schema.TryGetProperty("allOf", out _);
         }), "advertised tool schemas stay flat without top-level oneOf/allOf");
-        foreach (var tool in list.GetProperty("tools").EnumerateArray().Where(t => !t.GetProperty("name").ValueEquals("build_mod")))
+        JsonElement Properties(string tool) => list.GetProperty("tools").EnumerateArray().Single(t => t.GetProperty("name").ValueEquals(tool))
+            .GetProperty("inputSchema").GetProperty("properties");
+        static bool Choices(JsonElement p, string key, params string[] choices) =>
+            p.GetProperty(key).GetProperty("enum").EnumerateArray().Select(e => e.GetString()).SequenceEqual(choices);
+        static bool Range(JsonElement p, string key, string type, int min, int max)
         {
+            var field = p.GetProperty(key);
+            return field.GetProperty("type").ValueEquals(type) && field.GetProperty("minimum").GetInt32() == min && field.GetProperty("maximum").GetInt32() == max;
+        }
+        var hull = Properties("set_hull_state");
+        Program.Check(Range(hull, "hullId", "integer", 0, 65535) && Range(hull, "characterId", "integer", 0, 65535) &&
+            Range(hull, "water_percent", "number", 0, 100) && Range(hull, "oxygen_percent", "number", 0, 100) &&
+            Range(hull, "fire_size", "number", 10, 200) && Choices(hull, "fire", "ignite", "extinguish") &&
+            hull.GetProperty("breach").GetProperty("type").ValueEquals("boolean"), "hull schema exposes native state controls and bounds");
+        Program.Check(Choices(Properties("inspect_entity"), "detail", "summary", "full") &&
+            Choices(Properties("inspect_prefab"), "category", "item", "character", "affliction", "talent", "structure", "job", "submarine", "event") &&
+            Properties("inspect_prefab").GetProperty("include_xml").GetProperty("type").ValueEquals("boolean") &&
+            Choices(Properties("start_sub_test"), "mode", "test", "sandbox", "mission") &&
+            Properties("start_sub_test").GetProperty("level_seed").GetProperty("minLength").GetInt32() == 1 &&
+            Properties("get_console_logs").GetProperty("query").GetProperty("minLength").GetInt32() == 1,
+            "inspection, log search and round parameters are present in the public schemas");
+        foreach (var tool in list.GetProperty("tools").EnumerateArray())
+        {
+            if (tool.GetProperty("name").GetString() is "build_mod" or "diff_entity")
+            {
+                Program.Check(!tool.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("target", out _), tool.GetProperty("name") + " has no target");
+                continue;
+            }
             var targets = tool.GetProperty("inputSchema").GetProperty("properties").GetProperty("target").GetProperty("enum");
             string[] expectedTargets = tool.GetProperty("name").ValueEquals("spawn_item")
                 ? ["client", "server", "world", "player_hand", "player_inventory"] : ["client", "server"];
             Program.Check(targets.EnumerateArray().Select(v => v.GetString()).SequenceEqual(expectedTargets), tool.GetProperty("name") + " target schema");
         }
+        await Fails("diff_entity", new { id = 1, target = "server" }, "target");
+        await Fails("diff_entity", new { id = 1, ids = new[] { 1 } }, "combination");
+        await Fails("diff_entity", new { }, "combination");
+        await Fails("diff_entity", new { ids = Array.Empty<int>() }, "ids");
+        await Fails("diff_entity", new { ids = new int[21] }, "ids");
+        await Fails("diff_entity", new { id = 65536 }, "id");
+        await Fails("diff_entity", new { id = 0, position_tolerance = 1001 }, "position_tolerance");
+        foreach (string action in new[] { "connect", "disconnect" })
+            await Fails("multiplayer", new { target = "server", action }, "409");
+        await Fails("multiplayer", new { action = "clients", password = "x" }, "combination");
+        await Fails("multiplayer", new { action = "disconnect", name = "x" }, "combination");
+        await Fails("multiplayer", new { action = "connect", endpoint = "host:bad" }, "endpoint");
+        await Fails("multiplayer", new { action = "connect", wait_connected_seconds = 31 }, "wait_connected_seconds");
         await Fails("game_status", new { target = "invalid" }, "target");
         await Fails("spawn_item", new { identifier = "batterycell", target = "server", containerEntityId = 1, placement = "world" }, "destination");
+        await Fails("spawn_item", new { identifier = "batterycell", target = "server", containerEntityId = 1, characterId = 2 }, "destination");
+        await Fails("spawn_item", new { identifier = "batterycell", target = "server", characterId = 2, x = 0, y = 0 }, "destination");
+        await Fails("spawn_character", new { species = "human", target = "server", characterId = 2, x = 0, y = 0 }, "characterId");
         await Fails("set_character_state", new { characterId = 1, heal_all = false }, "Supply");
         await Fails("set_character_state", new { afflictions = new[] { new { identifier = "burn", strength = -1 } } }, "strength");
+        await Fails("set_hull_state", new { }, "Supply");
+        await Fails("set_hull_state", new { breach = false, hullId = 0 }, "Supply");
+        await Fails("set_hull_state", new { hullId = 1, characterId = 2, breach = true }, "Choose");
+        await Fails("set_hull_state", new { hullId = -1, breach = true }, "hullId");
+        await Fails("set_hull_state", new { characterId = 65536, breach = true }, "characterId");
+        await Fails("set_hull_state", new { water_percent = -0.1 }, "water_percent");
+        await Fails("set_hull_state", new { oxygen_percent = 100.1 }, "oxygen_percent");
+        await Fails("set_hull_state", new { breach = 1 }, "breach");
+        await Fails("set_hull_state", new { fire = "burn" }, "fire");
+        await Fails("set_hull_state", new { fire_size = 50, water_percent = 10 }, "requires");
+        await Fails("set_hull_state", new { fire_size = 50, fire = "extinguish" }, "requires");
+        foreach (double size in new[] { 9.9, 200.1 })
+            await Fails("set_hull_state", new { fire_size = size, fire = "ignite" }, "fire_size");
+        await Fails("set_hull_state", new { characterId = 65535, water_percent = 0, oxygen_percent = 100, fire = "ignite", fire_size = 200 }, "offline");
+        await Fails("inspect_entity", new { id = 1, detail = "unknown" }, "detail");
+        await Fails("inspect_prefab", new { category = "world", identifier = "x" }, "category");
+        await Fails("inspect_prefab", new { category = "job", identifier = "x", include_xml = 1 }, "include_xml");
+        await Fails("get_console_logs", new { query = "  " }, "query");
+        await Fails("start_sub_test", new { mode = "campaign" }, "mode");
+        await Fails("start_sub_test", new { level_seed = "" }, "level_seed");
         await Fails("cleanup_entities", new { ids = new[] { -1 } }, "ids");
         await Fails("cleanup_entities", new { remove_dead = false }, "Supply");
-        foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" ? "Missing" : "Unknown");
+        foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" or "interact_ui" ? "Missing" : "Unknown");
         await Fails("pause_game", new { paused = 1 }, "paused");
         await Fails("step_frames", new { frames = 61 }, "frames");
         await Fails("step_frames", new { frames = 0 }, "frames");
@@ -107,8 +171,124 @@ internal sealed class HostClient : IDisposable
         await Fails("control_character", new { action = "reload", shots = 2 }, "combination");
         await Fails("control_character", new { action = "select_slot" }, "combination");
         await Fails("control_character", new { action = "select_slot", slot = 12 }, "slot");
-        await Fails("click_ui", new { nodeId = 1, query = "GUIButton" }, "combination");
+        await Fails("interact_ui", new { action = "click", nodeId = 1, query = "GUIButton" }, "combination");
+        await Fails("interact_ui", new { action = "set_text", nodeId = 1 }, "combination");
+        await Fails("interact_ui", new { action = "set_text", text = "127.0.0.1" }, "combination");
+        await Fails("interact_ui", new { action = "click", nodeId = 1, submit = true }, "combination");
+        await Fails("interact_ui", new { action = "select", nodeId = 1, index = 0, option = "x" }, "combination");
+        await Fails("interact_ui", new { action = "select", nodeId = 1, option = "" }, "option");
+        await Fails("interact_ui", new { action = "select", query = "list", index = -1 }, "index");
+        await Fails("interact_ui", new { action = "scroll", nodeId = 1, value = 1.001 }, "value");
+        await Fails("control_character", new { action = "move" }, "combination");
+        await Fails("control_character", new { action = "move", direction = "diagonal" }, "direction");
+        await Fails("control_character", new { action = "use", mode = "click" }, "mode");
+        await Fails("control_character", new { action = "drop", slot = 0, itemId = 1 }, "Conflicting");
+        await Fails("spawn_item", new { identifier = "idcard", target = "card" }, "target");
+        await Fails("capture_screenshot", new { nodeId = 1, crop = new { } }, "combination");
+        await Fails("capture_screenshot", new { entityId = 1, nodeId = 1 }, "combination");
+        await Fails("capture_screenshot", new { entityId = 1, padding = 0 }, "combination");
+        await Fails("capture_screenshot", new { zoom = 1 }, "combination");
+        await Fails("capture_screenshot", new { nodeId = 1, padding = 201 }, "padding");
+        await Fails("capture_screenshot", new { entityId = 1, zoom = 4.01 }, "zoom");
         await Fails("combat_metrics", new { action = "bad" }, "action");
+    }
+
+    internal static async Task CheckTwoPeers(string host, string scratch)
+    {
+        static HttpListener Listen(out int port)
+        {
+            using var socket = new TcpListener(IPAddress.Loopback, 0);
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+            socket.Stop();
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            listener.Start();
+            return listener;
+        }
+        static async Task Reply(HttpListenerContext ctx, object data, int status = 200)
+        {
+            using var response = ctx.Response;
+            response.StatusCode = status;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(data);
+            response.ContentLength64 = bytes.Length;
+            await response.OutputStream.WriteAsync(bytes);
+        }
+        static Task<HttpListenerContext> Next(HttpListener listener) => listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(6));
+        using var client = Listen(out int cp);
+        using var server = Listen(out int sp);
+        using var rpc = new HostClient(host, scratch, cp, sp);
+        await rpc.Handshake("2025-11-25");
+        async Task<JsonElement> Compare(object args, object left, object right)
+        {
+            var call = rpc.Value("diff_entity", args);
+            // Neither endpoint gets a response until both requests have arrived.
+            var pair = await Task.WhenAll(Next(server), Next(client));
+            foreach (var ctx in pair) Program.Check(ctx.Request.RawUrl == "/tools/diff_entity", "concurrent snapshot route");
+            await Task.WhenAll(Reply(pair[0], left), Reply(pair[1], right));
+            return await call;
+        }
+        object Item(int id, float x = 0, float y = 0, float condition = 10, bool open = false) =>
+            new { id, position = new { x, y }, condition, components = new[] { new { type = "Door", open } } };
+        var item = Item(1);
+        var same = await Compare(new { id = 1 }, new[] { item }, new[] { item });
+        Program.Check(same.GetProperty("inSync").GetBoolean() && same.GetProperty("results")[0].GetProperty("diffs").GetArrayLength() == 0,
+            "identical snapshots are in sync");
+        var edge = await Compare(new { id = 1 }, new[] { item }, new[] { Item(1, 3, 4, 10.0001f) });
+        Program.Check(edge.GetProperty("inSync").GetBoolean() && edge.GetProperty("results")[0].GetProperty("positionDelta").GetDouble() == 5,
+            "inclusive default Euclidean tolerance and scalar noise");
+        object Actor(int hand, float burn) => new { id = 2, position = new { x = 0, y = 0 }, heldItems = new[] { hand }, afflictions = new { burn } };
+        var report = await Compare(new { ids = new[] { 1, 2, 3, 4, 5 }, position_tolerance = 4.99 },
+            new[] { item, Actor(1, 10), Item(3) }, new[] { Item(1, 3, 4, 7, true), Actor(4, 8), Item(4) });
+        var rows = report.GetProperty("results");
+        var diffs = rows[0].GetProperty("diffs").EnumerateArray().ToDictionary(d => d.GetProperty("field").GetString()!);
+        Program.Check(!report.GetProperty("inSync").GetBoolean() && diffs.Count == 3 && diffs.ContainsKey("position") &&
+            diffs["condition"].GetProperty("server").GetDouble() == 10 && diffs["condition"].GetProperty("client").GetDouble() == 7 &&
+            diffs["components[0].open"].GetProperty("client").GetBoolean() && rows[0].GetProperty("missingOn").ValueKind == JsonValueKind.Null,
+            "position, condition and native component delta include both values");
+        Program.Check(rows[1].GetProperty("diffs").EnumerateArray().Select(d => d.GetProperty("field").GetString()).ToHashSet()
+            .SetEquals(["afflictions.burn", "heldItems"]), "character affliction and held item deltas");
+        Program.Check(rows.EnumerateArray().Skip(2).Select(r => r.GetProperty("missingOn").GetString()).SequenceEqual(["client", "server", "both"]) &&
+            rows.EnumerateArray().Skip(2).All(r => !r.GetProperty("inSync").GetBoolean() && r.GetProperty("positionDelta").ValueKind == JsonValueKind.Null),
+            "one-sided and two-sided missing snapshots");
+
+        const string secret = "smoke-only-mp-secret";
+        var connect = rpc.Value("multiplayer", new { action = "connect", endpoint = "localhost", password = secret, wait_connected_seconds = 3 });
+        var request = await Next(client);
+        var body = await JsonSerializer.DeserializeAsync<JsonElement>(request.Request.InputStream);
+        Program.Check(request.Request.RawUrl == "/tools/multiplayer" && body.GetProperty("password").ValueEquals(secret), "credential delivered to client bridge");
+        await Reply(request, new { connected = false, connecting = true, password = secret });
+        foreach (bool ready in new[] { false, true })
+        {
+            var poll = await Next(client);
+            Program.Check(poll.Request.RawUrl == "/health" && poll.Request.HttpMethod == "GET", "connect polls client health");
+            await Reply(poll, new { connected = ready, connecting = !ready });
+        }
+        var joined = await connect;
+        Program.Check(joined.GetProperty("connected").GetBoolean() && !joined.ToString().Contains(secret), "handshake completed without credential echo");
+        var rejected = rpc.Call("multiplayer", new { action = "connect", password = secret });
+        await Reply(await Next(client), new { error = secret }, 409);
+        var error = await rejected;
+        Program.Check(error.GetProperty("isError").GetBoolean() && error.ToString().Contains("409") && !error.ToString().Contains(secret),
+            "connect failure omits sensitive response body");
+        foreach (bool dropped in new[] { true, false })
+        {
+            var waiting = rpc.Fails("multiplayer", new { action = "connect", wait_connected_seconds = 1 }, dropped ? "disconnected" : "within 1s");
+            await Reply(await Next(client), new { connected = false, connecting = true });
+            await Reply(await Next(client), new { connected = false, connecting = !dropped });
+            await waiting;
+        }
+
+        client.Stop();
+        var offline = rpc.Fails("diff_entity", new { id = 1 }, "client: Game plugin offline");
+        await Reply(await Next(server), new[] { item });
+        await offline;
+        client.Start();
+        server.Stop();
+        offline = rpc.Fails("diff_entity", new { id = 1 }, "server: Game plugin offline");
+        // Restart discards the stalled timeout-test request.
+        await Reply(await Next(client), new[] { item });
+        await offline;
     }
 
     internal Task<JsonElement> Call(string name, object? args = null) => Rpc("tools/call", new { name, arguments = args ?? new { } });

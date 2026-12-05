@@ -51,8 +51,12 @@ internal sealed class Telemetry
     internal object Perf() => new
     {
 #if CLIENT
+        network = Multiplayer.Connected ? new { ping = GameMain.Client.Ping.TryUnwrap(out int ping) ? (int?)ping : null,
+            clientCount = Multiplayer.Count, lastSentEntityEventId = GameMain.Client.LastSentEntityEventID } : null,
         particles = GameMain.ParticleManager?.ParticleCount ?? 0,
         fps = GameMain.PerformanceCounter?.CurrentFramesPerSecond ?? 0, smoothedFps = GameMain.PerformanceCounter?.AverageFramesPerSecond ?? 0,
+#else
+        network = GameMain.Server is { } server ? new { clientCount = Multiplayer.Count, bufferedEntityEvents = server.EntityEventManager.Events.Count } : null,
 #endif
         lastUpdateMs = lastUpdate, maxUpdateMs = maxUpdate, items = Item.ItemList.Count, characters = Character.CharacterList.Count,
         hulls = Hull.HullList.Count,
@@ -64,7 +68,7 @@ internal sealed class Telemetry
         string action = a.Text("action");
         if (action == "start")
         {
-            Simulation.RequireWorld();
+            Simulation.RequireRoundScreen();
             if (hooks == null)
             {
                 Reset();
@@ -98,7 +102,7 @@ internal sealed class Telemetry
         collections = [0, 0, 0];
     }
 
-    internal void Check() { if (hooks != null && (session != GameMain.GameSession || !Simulation.InWorld)) Stop(); }
+    internal void Check() { if (hooks != null && (session != GameMain.GameSession || !Simulation.InRoundScreen)) Stop(); }
     internal void Stop()
     {
         if (hooks == null) return;
