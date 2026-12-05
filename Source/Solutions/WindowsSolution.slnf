@@ -1,0 +1,11 @@
+{
+  "solution": {
+    "path": "../BarotraumaMCP.sln",
+    "projects": [
+      "ClientProject\\WindowsClient.csproj",
+      "ServerProject\\WindowsServer.csproj",
+      "HostProject\\BarotraumaMCPHost.csproj",
+      "Tests\\Smoke.csproj"
+    ]
+  }
+}

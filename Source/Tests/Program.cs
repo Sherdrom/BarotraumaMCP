@@ -14,16 +14,17 @@ namespace Smoke;
 
 internal static class Program
 {
+    internal static string Platform => OperatingSystem.IsMacOS() ? "Mac" : OperatingSystem.IsWindows() ? "Windows" : "Linux";
     internal static void Check(bool ok, string label)
     {
         if (!ok) throw new InvalidOperationException(label);
         Console.WriteLine("PASS " + label);
     }
-    static int Main()
+    static int Main(string[] args)
     {
-        try { Run(); return 0; } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        try { Run(args); return 0; } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
-    private static void Run()
+    private static void Run(string[] args)
     {
         string root = Environment.CurrentDirectory, game = Path.GetFullPath("../..");
         AssemblyLoadContext.Default.Resolving += (context, name) =>
@@ -37,7 +38,13 @@ internal static class Program
             // Fixture mods use their own deployment paths instead of inheriting Source/Directory.Build.props.
             File.WriteAllText(Path.Combine(scratch, "Directory.Build.props"), "<Project />");
             Directory.SetCurrentDirectory(scratch);
+            if (args is ["--dedicated"])
+            {
+                DedicatedChecks.LiveServer(root, scratch, game, Path.Combine(root, "MCPHost/BarotraumaMCPHost.dll")).GetAwaiter().GetResult();
+                return;
+            }
             ExerciseHost(root, scratch, game);
+            DedicatedChecks.Run(root, scratch, game).GetAwaiter().GetResult();
         }
         finally { Directory.SetCurrentDirectory(root); Directory.Delete(scratch, true); }
     }
@@ -74,7 +81,7 @@ internal static class Program
             """);
         File.WriteAllText(Path.Combine(fixtureDir, "Program.cs"), "System.Console.WriteLine(\"ready\"); System.Console.ReadLine();");
         rpc.Value("build_mod", new { mod = "ProcessFixture", project = "Barotrauma.csproj" }).GetAwaiter().GetResult();
-        var fixture = new ProcessStartInfo(Path.Combine(scratch, "Barotrauma")) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
+        var fixture = new ProcessStartInfo(Path.Combine(scratch, OperatingSystem.IsWindows() ? "Barotrauma.exe" : "Barotrauma")) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
         using (var sleeper = Process.Start(fixture)!)
         {
             try
@@ -93,6 +100,9 @@ internal static class Program
         File.WriteAllText("crashreport.log", "stack trace");
         var crash = rpc.Value("read_crash_logs", new { limit = 1, max_chars = 5 }).Result;
         Check(crash.GetArrayLength() == 1 && crash[0].GetProperty("text").ValueEquals("stack") && crash[0].GetProperty("truncated").GetBoolean(), "offline newest crash log and truncation");
+        File.WriteAllText("servercrashreport.log", "server fixture");
+        var serverCrash = rpc.Value("read_crash_logs", new { target = "server" }).Result;
+        Check(serverCrash.GetArrayLength() == 1 && serverCrash[0].GetProperty("text").ValueEquals("server fixture"), "server crash logs isolated from client reports");
         string dummy = Directory.CreateDirectory("LocalMods/Dummy").FullName;
         CreateDummy(dummy, game);
         var build = rpc.Value("build_mod", new { mod = "Dummy", configuration = "Debug" }).Result;
@@ -143,11 +153,11 @@ internal static class Program
             Check(status.GetProperty("approvalStatus").ValueEquals(state) && status.GetProperty("reason").GetString()!.Contains(reason),
                 "offline game_status reports " + state);
         }
-        string dll = Path.Combine(pkgDir, "bin/Mac/Client/BarotraumaMCPClient.dll");
+        string dll = Path.Combine(pkgDir, "bin", Platform, "Client/BarotraumaMCPClient.dll");
         string hash = Md5Hash.CalculateForFile(dll, Md5Hash.StringHashOptions.BytePerfect).StringRepresentation;
         Directory.CreateDirectory("Data");
         void Save(string path, string approved) =>
-            new XElement("ApprovedAssemblies", new XElement("ApprovedAssembly", new XAttribute("filePath", path),
+            new XElement("ApprovedAssemblies", new XElement("ApprovedAssembly", new XAttribute("filePath", path.Replace(Path.DirectorySeparatorChar, '/')),
                 new XAttribute("hash", approved))).Save("Data/approvedassemblies.xml");
 
         Expect("Disabled", "Enable it");
@@ -159,6 +169,12 @@ internal static class Program
         Expect("Modified", "has changed");
         rpc.Fails("launch_game", new { wait_ready_seconds = 1 }, "approval prompt in the game window").GetAwaiter().GetResult();
         Save(dll, hash);
+        Expect("New", "BarotraumaMCPServer.dll");
+        string server = Path.Combine(pkgDir, "bin", Platform, "Server/BarotraumaMCPServer.dll");
+        var approvals = XDocument.Load("Data/approvedassemblies.xml");
+        approvals.Root!.Add(new XElement("ApprovedAssembly", new XAttribute("filePath", server.Replace(Path.DirectorySeparatorChar, '/')),
+            new XAttribute("hash", Md5Hash.CalculateForFile(server, Md5Hash.StringHashOptions.BytePerfect).StringRepresentation)));
+        approvals.Save("Data/approvedassemblies.xml");
         Expect("Approved", "offline");
         rpc.Fails("launch_game", new { wait_ready_seconds = 1 }, "offline").GetAwaiter().GetResult();
     }
@@ -169,16 +185,16 @@ internal static class Program
         return new RegularPackage(XDocument.Load(manifest), manifest);
     }
 
-    private static void CreateDummy(string dir, string game)
+    internal static void CreateDummy(string dir, string game, bool server = false)
     {
         var project = new XDocument(new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
             new XElement("PropertyGroup", new XElement("TargetFramework", "net8.0"), new XElement("Company", "Smoke"), new XElement("Version", "1.0.0")),
             new XElement("ItemGroup", new XElement("AssemblyMetadata", new XAttribute("Include", "GameVersion"), new XAttribute("Value", "1.15.34.1")),
-                new XElement("Reference", new XAttribute("Include", "Barotrauma"), new XElement("HintPath", Path.Combine(game, "Barotrauma.dll")), new XElement("Private", "false")))));
+                new XElement("Reference", new XAttribute("Include", server ? "DedicatedServer" : "Barotrauma"), new XElement("HintPath", Path.Combine(game, server ? "DedicatedServer.dll" : "Barotrauma.dll")), new XElement("Private", "false")))));
         project.Save(Path.Combine(dir, "Dummy.csproj"));
         File.WriteAllText(Path.Combine(dir, "filelist.xml"), "<contentpackage name='Dummy' gameversion='1.15.34.1'><PluginInfo file='%ModDir%/PluginInfo.xml'/><Talents file='%ModDir%/Talent.xml'/></contentpackage>");
         File.WriteAllText(Path.Combine(dir, "Talent.xml"), "<Talents><Talent identifier='smoketalent'/></Talents>");
-        File.WriteAllText(Path.Combine(dir, "PluginInfo.xml"), "<PluginInfos><MainAssemblyInfo assemblypath='%ModDir%/bin/Debug/net8.0/Dummy.dll' platforms='Mac' targets='Client'/></PluginInfos>");
+        File.WriteAllText(Path.Combine(dir, "PluginInfo.xml"), $"<PluginInfos><MainAssemblyInfo assemblypath='%ModDir%/bin/Debug/net8.0/Dummy.dll' platforms='Any' targets='{(server ? "Server" : "Client")}'/></PluginInfos>");
         File.WriteAllText(Path.Combine(dir, "Dummy.cs"), """
             using Barotrauma.Plugins;
             using System.IO;
@@ -337,10 +353,14 @@ internal static class Program
         await rpc.Fails("reload_mod", new { mod = "BarotraumaMCP", fallback_restart = true }, "itself");
         var src = Path.Combine(dummy, "Dummy.cs");
         File.WriteAllText(src, File.ReadAllText(src).Replace("v1", "v2"));
+        await rpc.Fails("reload_mod", new { mod = "Dummy" }, "Confirm the updated plugin");
+        // Only the test fixture grants approval, inside the scratch game's own registry.
+        ContentPackageManager.ApproveContentPackages([Package(dummy)]);
+        await rpc.Value("plugin_load", new { mod = "Dummy" });
         var reload = await rpc.Value("reload_mod", new { mod = "Dummy", build = true });
         Check(reload.GetProperty("unloaded").GetProperty("contextCollected").GetBoolean() &&
             reload.GetProperty("build").GetProperty("exitCode").GetInt32() == 0 && reload.GetProperty("loaded").GetProperty("diagnostics").ToString().Contains("dummy-v2") &&
-            File.ReadAllText("dummy-state") == "ready-v2" && File.ReadAllText("dummy-events") == "init-v1 unload-v1 init-v2 ", "real unload / GC / rebuild / reload / v2 callback and warning");
+            File.ReadAllText("dummy-state") == "ready-v2" && File.ReadAllText("dummy-events") == "init-v1 unload-v1 init-v2 unload-v2 init-v2 ", "real unload / GC / rebuild / reload / v2 callback and warning");
         string working = File.ReadAllText(src);
         File.AppendAllText(src, "\ninvalid C#");
         var failed = await rpc.Call("reload_mod", new { mod = "Dummy", fallback_restart = true });
@@ -349,7 +369,9 @@ internal static class Program
             details.GetProperty("restored").GetProperty("loaded").GetBoolean(), "failed rebuild reports compiler error and restores prior working DLL");
         File.WriteAllText(src, working.Replace("File.WriteAllText(\"dummy-state\", \"ready-v2\");",
             "if (File.Exists(\"dummy-state\")) throw new System.Exception(\"fixture load failure\");"));
-        await rpc.Fails("reload_mod", new { mod = "Dummy" }, "OnContentLoaded failed");
+        await rpc.Fails("reload_mod", new { mod = "Dummy" }, "Confirm the updated plugin");
+        ContentPackageManager.ApproveContentPackages([Package(dummy)]);
+        await rpc.Fails("plugin_load", new { mod = "Dummy" }, "OnContentLoaded failed");
         Check(!(await rpc.Value("list_mods")).GetProperty("plugins").EnumerateArray().Any(p => p.GetProperty("package").ValueEquals("Dummy")),
             "failed initialization removed partially loaded plugin");
     }

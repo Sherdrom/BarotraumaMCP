@@ -12,14 +12,34 @@ internal sealed class HostClient : IDisposable
     private readonly Task<string> errors;
     private int sequence;
 
-    internal HostClient(string host, string scratch, int port)
+    internal HostClient(string host, string scratch, int port, int? serverPort = null, bool isolate = false)
     {
         string sdk = typeof(HostClient).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(m => m.Key == "SdkHost").Value!;
         var start = new ProcessStartInfo(sdk) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         start.Environment["PATH"] = Path.GetDirectoryName(sdk) + Path.PathSeparator + start.Environment["PATH"];
+        if (isolate && OperatingSystem.IsMacOS())
+        {
+            start.FileName = "/usr/bin/sandbox-exec";
+            start.ArgumentList.Add("-p");
+            string path = scratch.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            start.ArgumentList.Add($"(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"{path}\") (subpath \"/dev\") (subpath \"/private/tmp\"))");
+            start.ArgumentList.Add(sdk);
+        }
         start.ArgumentList.Add(host);
         start.Environment["BAROTRAUMA_GAME_DIR"] = scratch;
         start.Environment["BAROTRAUMA_MCP_URL"] = $"http://127.0.0.1:{port}";
+        if (serverPort is { } server)
+        {
+            start.Environment["BAROTRAUMA_MCP_SERVER_URL"] = $"http://127.0.0.1:{server}";
+            start.Environment["BAROTRAUMA_MCP_SERVER_PORT"] = server.ToString();
+            start.Environment["HOME"] = scratch;
+            start.Environment["XDG_DATA_HOME"] = scratch;
+            start.Environment["XDG_CONFIG_HOME"] = scratch;
+            start.Environment["TMPDIR"] = scratch;
+            start.Environment["DOTNET_EnableDiagnostics"] = "0";
+            start.Environment["NUGET_PACKAGES"] = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+        }
         process = Process.Start(start)!;
         errors = process.StandardError.ReadToEndAsync();
     }
@@ -53,14 +73,27 @@ internal sealed class HostClient : IDisposable
     {
         var list = await Rpc("tools/list", new { });
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
-        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character plugin_unload plugin_load";
+        const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state cleanup_entities plugin_unload plugin_load";
         const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics click_ui";
-        Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 27 dev tool schemas advertised");
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo).Split(' ').Order()), "all 29 dev tool schemas advertised");
         Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
         {
             var schema = t.GetProperty("inputSchema");
             return !schema.TryGetProperty("oneOf", out _) && !schema.TryGetProperty("allOf", out _);
         }), "advertised tool schemas stay flat without top-level oneOf/allOf");
+        foreach (var tool in list.GetProperty("tools").EnumerateArray().Where(t => !t.GetProperty("name").ValueEquals("build_mod")))
+        {
+            var targets = tool.GetProperty("inputSchema").GetProperty("properties").GetProperty("target").GetProperty("enum");
+            string[] expectedTargets = tool.GetProperty("name").ValueEquals("spawn_item")
+                ? ["client", "server", "world", "player_hand", "player_inventory"] : ["client", "server"];
+            Program.Check(targets.EnumerateArray().Select(v => v.GetString()).SequenceEqual(expectedTargets), tool.GetProperty("name") + " target schema");
+        }
+        await Fails("game_status", new { target = "invalid" }, "target");
+        await Fails("spawn_item", new { identifier = "batterycell", target = "server", containerEntityId = 1, placement = "world" }, "destination");
+        await Fails("set_character_state", new { characterId = 1, heal_all = false }, "Supply");
+        await Fails("set_character_state", new { afflictions = new[] { new { identifier = "burn", strength = -1 } } }, "strength");
+        await Fails("cleanup_entities", new { ids = new[] { -1 } }, "ids");
+        await Fails("cleanup_entities", new { remove_dead = false }, "Supply");
         foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" ? "Missing" : "Unknown");
         await Fails("pause_game", new { paused = 1 }, "paused");
         await Fails("step_frames", new { frames = 61 }, "frames");

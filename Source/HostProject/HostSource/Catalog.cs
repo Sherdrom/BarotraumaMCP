@@ -21,25 +21,47 @@ internal static class Catalog
         new { type = "object", properties, required, additionalProperties = false, oneOf,
             allOf = conflicts.Select(keys => new { not = new { required = keys } }).ToArray() };
 
+    internal static bool ClientOnly(string name) => name is "capture_screenshot" or "inspect_ui" or "click_ui" or "control_character";
+
+    internal static bool ServerTarget(JsonElement args) => args.TryGetProperty("target", out var value) && value.ValueEquals("server");
+
+    // spawn_item predates routing. Its three placement values remain valid on the default client.
+    internal static JsonElement GameArguments(JsonElement args)
+    {
+        if (!args.TryGetProperty("target", out var target) || target.GetString() is not ("client" or "server")) return args;
+        return JsonSerializer.SerializeToElement(args.EnumerateObject().Where(p => p.Name != "target").ToDictionary(p => p.Name, p => p.Value));
+    }
+
+    internal static object Advertise(JsonElement tool)
+    {
+        string name = tool.GetProperty("name").GetString()!;
+        var spec = tool.GetProperty("inputSchema");
+        var properties = spec.GetProperty("properties").EnumerateObject().ToDictionary(p => p.Name, p => (object)p.Value);
+        if (name != "build_mod") properties["target"] = name == "spawn_item"
+            ? Choice("client", "server", "world", "player_hand", "player_inventory") : Choice("client", "server");
+        return new { name, description = tool.GetProperty("description"), inputSchema = new { type = "object", properties,
+            required = spec.GetProperty("required"), additionalProperties = false } };
+    }
+
     internal static readonly JsonElement[] Tools =
     [
-        Tool("game_status", "Check the client process and plugin health, screen, round and unread console count.", new { }),
-        Tool("launch_game", "Launch the local macOS client. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
+        Tool("game_status", "Check the selected process and plugin health, screen, round and unread console count.", new { }),
+        Tool("launch_game", "Launch the local client or dedicated server. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
         Tool("stop_game", "Request normal application termination and confirm exit.", new { }),
         Tool("read_crash_logs", "Read the newest crashreport logs, bounded per file.", new { limit = Int(1, 10), max_chars = Int(1, 65536) }),
         Tool("build_mod", "Build a project in a trusted LocalMods folder. Specify project if multiple projects exist.", new { mod = Text, project = Text, configuration = Choice("Debug", "Release") }, "mod"),
-        Tool("reload_mod", "At the main menu unload the plugin, build (default true) and load again. Ending rounds and cold restart are opt-in.", new { mod = Text, build = Bool, project = Text, end_round_first = Bool, fallback_restart = Bool }, "mod"),
+        Tool("reload_mod", "At the client menu or server lobby unload the plugin, build (default true) and load again. Ending rounds and cold restart are opt-in.", new { mod = Text, build = Bool, project = Text, end_round_first = Bool, fallback_restart = Bool }, "mod"),
         Tool("get_console_logs", "Read console entries after since. Continue with the returned seq.", new { since = new { type = "integer", minimum = 0 }, level = Choice("all", "warning", "error"), limit = Int(1, 200) }),
         Tool("list_mods", "List enabled packages in load order and native C# plugins.", new { }),
-        Tool("list_harmony_patches", "Find patched method signatures and Harmony owners.", new { query = Text, limit = Int(1, 200) }),
+        Tool("list_harmony_patches", "Find patched methods, owners and execution ordering.", new { conflicts_only = Bool, query = Text, limit = Int(1, 200) }),
         Tool("inspect_prefab", "Inspect the effective prefab by ID or substring.", new { category = Choice("item", "character", "affliction", "talent"), identifier = Text, limit = Int(1, 50) }, "category", "identifier"),
         Tool("inspect_entity", "Inspect an Item, Character or Hull. Supply id or query.", new { id = Int(0, 65535), query = Text, limit = Int(1, 20) }),
         Tool("set_component_field", "Set a public instance member. Supply a bool, integer, float, string or {x,y} vector.", new { entityId = Int(0, 65535), component = Text, field = Text, value = new { } }, "entityId", "component", "field", "value"),
-        Tool("capture_screenshot", "Capture the next frame. Crop in top-left pixels (zero extent means to the edge), shrink longest side (default 1280), optionally create a new PNG in this mod or /tmp.", new { crop = Schema(new { x = Int(0, int.MaxValue), y = Int(0, int.MaxValue), width = Int(0, int.MaxValue), height = Int(0, int.MaxValue) }), max_side = Int(1, 2560), save_path = Text }),
+        Tool("capture_screenshot", "Capture the next frame. Crop in top-left pixels (zero extent means to the edge), shrink longest side (default 1280), optionally create a new PNG in this mod or the temporary directory.", new { crop = Schema(new { x = Int(0, int.MaxValue), y = Int(0, int.MaxValue), width = Int(0, int.MaxValue), height = Int(0, int.MaxValue) }), max_side = Int(1, 2560), save_path = Text }),
         Tool("inspect_ui", "Inspect active screen, dialogs and HUD controls with pixel bounds and parent overflow.", new { query = Text, max_depth = Int(0, 24), max_nodes = Int(1, 500), only_visible = Bool }),
         Describe("click_ui", "Activate a live button or tick box by snapshot ID or unique text/type.", Forms(new { nodeId = Node, query = Text }, [],
             [Schema(new { nodeId = Node }, "nodeId"), Schema(new { query = Text }, "query")], ["nodeId", "query"])),
-        Tool("pause_game", "Freeze or resume the single-player world while rendering and inspection continue.", new { paused = Bool }, "paused"),
+        Tool("pause_game", "Freeze or resume world updates and keep the selected plugin responsive.", new { paused = Bool }, "paused"),
         Tool("step_frames", "Advance 1..60 fixed world updates while test-paused. Waits for completion.", new { frames = Int(1, 60) }),
         Describe("control_character", "Aim or shoot at world coordinates or an entity, reload, equip quick slot 0..9 or hand 10 (right)/11 (left), or release input.", Forms(
             new { action = Choice("aim", "shoot", "reload", "select_slot", "clear"), characterId = Id, aim = Point, targetEntityId = Id,
@@ -50,22 +72,39 @@ internal static class Catalog
              Schema(new { action = Choice("select_slot"), characterId = Id, slot = Slot }, "action", "slot"),
              Schema(new { action = Choice("reload", "clear"), characterId = Id }, "action")],
             ["aim", "targetEntityId"], ["duration_ms", "shots"])),
-        Tool("get_perf_stats", "Read render FPS, update timings, entity and particle counts and managed GC stats.", new { }),
-        Tool("combat_metrics", "Start, read or stop single-player combat and performance sampling. Reset clears the window.", new { action = Choice("start", "read", "stop"), reset = Bool }, "action"),
-        Tool("start_sub_test", "Start a single-player TestMode round from the main menu (default Dugong).", new { submarine = Text }),
-        Tool("end_round", "Return to the main menu from single-player, saving a campaign via the native quit path.", new { }),
-        Tool("run_console_command", "Execute a single-player F3 command and read its immediate output.", new { command = Text }, "command"),
-        Tool("spawn_item", "Spawn an item in world display coordinates or put it in player inventory/hands. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), x = Number, y = Number, condition = new { type = "number", minimum = 0, maximum = 100 }, quality = Int(0, 3) }, "identifier"),
+        Tool("get_perf_stats", "Read update timings, entity counts and GC statistics. Clients also report render FPS and particles.", new { }),
+        Tool("combat_metrics", "Start, read or stop combat and performance sampling. Reset clears the window.", new { action = Choice("start", "read", "stop"), reset = Bool }, "action"),
+        Tool("start_sub_test", "Start client TestMode or request a server Sandbox round (default Dugong).", new { submarine = Text }),
+        Tool("end_round", "Return to the server lobby or client main menu. The client uses its native campaign save path.", new { }),
+        Tool("run_console_command", "Execute a native console command and read its immediate output.", new { command = Text }, "command"),
+        Tool("spawn_item", "Spawn in world coordinates, in player hands/inventory, or in containerEntityId. Use placement for destination when target selects client/server. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), placement = Choice("player_hand", "player_inventory", "world"), containerEntityId = Id, x = Number, y = Number, condition = new { type = "number", minimum = 0, maximum = 100 }, quality = Int(0, 3) }, "identifier"),
+        Tool("set_character_state", "Heal, apply afflictions or teleport a character in world coordinates. Server requires characterId.", new { characterId = Id, heal_all = Bool, teleport = Point,
+            afflictions = new { type = "array", items = Schema(new { identifier = Text, strength = new { type = "number", minimum = 0, maximum = (double)float.MaxValue } }, "identifier", "strength"), minItems = 1 } }),
+        Tool("cleanup_entities", "Queue entities for removal, clear dead NPCs or repair and drain the main submarine.", new { ids = new { type = "array", items = Id, minItems = 1 }, remove_dead = Bool, repair_submarine = Bool }),
         Tool("spawn_character", "Spawn a character at world x/y or at an offset from the player (default 150,0).", new { species = Text, x = Number, y = Number, offset_x = Number, offset_y = Number, team = Choice("FriendlyNPC", "None", "Team1") }, "species"),
-        Tool("plugin_unload", "Unload an enabled native plugin at the main menu and check its collectible context.", new { mod = Text }, "mod"),
-        Tool("plugin_load", "Load and finalize an enabled native plugin at the main menu and read diagnostics.", new { mod = Text }, "mod")
+        Tool("plugin_unload", "Unload an enabled native plugin at the client menu or server lobby and check its collectible context.", new { mod = Text }, "mod"),
+        Tool("plugin_load", "Load and finalize an enabled native plugin at the client menu or server lobby and read diagnostics.", new { mod = Text }, "mod")
     ];
 
     internal static void Validate(string name, JsonElement args)
     {
         var tool = Array.Find(Tools, t => t.GetProperty("name").ValueEquals(name));
         if (tool.ValueKind == JsonValueKind.Undefined) throw new ArgumentException("Unknown tool: " + name);
+        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("target", out var target) && name != "build_mod")
+        {
+            if (target.ValueKind != JsonValueKind.String) throw new ArgumentException("Invalid target");
+            if (target.ValueEquals("server") && ClientOnly(name)) throw new ArgumentException("Game 409: " + name + " requires a graphical client.");
+            if (target.GetString() is "client" or "server") args = GameArguments(args);
+            else if (name != "spawn_item") throw new ArgumentException("Invalid target");
+        }
         ValidateValue(args, tool.GetProperty("inputSchema"), "arguments");
+        bool Has(string key) => args.TryGetProperty(key, out _);
+        if (name == "set_character_state" && !args.Flag("heal_all") && !Has("teleport") && !Has("afflictions"))
+            throw new ArgumentException("Supply heal_all, teleport or afflictions.");
+        if (name == "cleanup_entities" && !Has("ids") && !args.Flag("remove_dead") && !args.Flag("repair_submarine"))
+            throw new ArgumentException("Supply ids, remove_dead or repair_submarine.");
+        if (name == "spawn_item" && (Has("target") && Has("placement") || Has("containerEntityId") && (Has("target") || Has("placement") || Has("x") || Has("y"))))
+            throw new ArgumentException("Specify a single item destination.");
     }
 
     private static void ValidateValue(JsonElement v, JsonElement spec, string key)
@@ -75,6 +114,7 @@ internal static class Catalog
         {
             "boolean" => v.ValueKind is JsonValueKind.True or JsonValueKind.False,
             "string" => v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()),
+            "array" => v.ValueKind == JsonValueKind.Array && v.GetArrayLength() >= spec.GetProperty("minItems").GetInt32(),
             "object" => v.ValueKind == JsonValueKind.Object,
             "integer" => v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out _),
             "number" => v.ValueKind == JsonValueKind.Number && double.IsFinite(v.GetDouble()),
@@ -83,6 +123,8 @@ internal static class Catalog
         if (!valid || (spec.TryGetProperty("enum", out var options) && !options.EnumerateArray().Any(o => o.ValueEquals(v.GetString()))) ||
             (spec.TryGetProperty("minimum", out var min) && v.GetDouble() < min.GetDouble()) ||
             (spec.TryGetProperty("maximum", out var max) && v.GetDouble() > max.GetDouble())) throw new ArgumentException("Invalid " + key);
+        if (v.ValueKind == JsonValueKind.Array)
+            foreach (var element in v.EnumerateArray()) ValidateValue(element, spec.GetProperty("items"), key);
         if (v.ValueKind != JsonValueKind.Object) return;
         foreach (var req in spec.GetProperty("required").EnumerateArray())
             if (!v.TryGetProperty(req.GetString()!, out _)) throw new ArgumentException("Missing " + req.GetString());

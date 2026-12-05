@@ -5,19 +5,26 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseAppHost>false</UseAppHost>
-    <GameDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '../../../..'))</GameDir>
+    <NativePlatform Condition="$([MSBuild]::IsOSPlatform('OSX'))">Mac</NativePlatform>
+    <NativePlatform Condition="$([MSBuild]::IsOSPlatform('Windows'))">Windows</NativePlatform>
+    <NativePlatform Condition="$([MSBuild]::IsOSPlatform('Linux'))">Linux</NativePlatform>
+    <PlatformName>$(NativePlatform)</PlatformName>
+    <BuildTarget>Client</BuildTarget>
     <!-- Use Barotrauma's x64 runtime and dependencies, including on Apple Silicon. -->
+    <RunCommand>$(NetCoreRoot)dotnet$(ExeExtension)</RunCommand>
     <RunCommand Condition="Exists('/usr/local/share/dotnet/x64/dotnet')">/usr/local/share/dotnet/x64/dotnet</RunCommand>
     <RunWorkingDirectory>$(MSBuildProjectDirectory)/../..</RunWorkingDirectory>
-    <RunArguments>exec --depsfile "$(GameDir)Barotrauma.deps.json" --runtimeconfig "$(GameDir)Barotrauma.runtimeconfig.json" "$(ArtifactsPath)/bin/Smoke/$(Configuration.ToLowerInvariant())/Smoke.dll"</RunArguments>
+  </PropertyGroup>
+  <Import Project="../References.props" />
+  <PropertyGroup>
+    <RunArguments>exec --depsfile "$(GameDir)/Barotrauma.deps.json" --runtimeconfig "$(GameDir)/Barotrauma.runtimeconfig.json" "$(ArtifactsPath)/bin/Smoke/$(Configuration.ToLowerInvariant())/Smoke.dll"</RunArguments>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../HostProject/HostSource/LocalGame.cs;../SharedProject/SharedSource/Paths.cs;../SharedProject/SharedSource/Arguments.cs" />
+    <Reference Include="DedicatedServer" HintPath="$(GameReferenceDir)/DedicatedServer.dll" Aliases="server" Private="false" />
     <AssemblyMetadata Include="SdkHost" Value="$(NetCoreRoot)dotnet" />
-    <ProjectReference Include="../ClientProject/MacClient.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../ClientProject/$(NativePlatform)Client.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../ServerProject/$(NativePlatform)Server.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../HostProject/BarotraumaMCPHost.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <Reference Include="Barotrauma;BarotraumaCore;0Harmony;MonoGame.Framework.MacOS.NetStandard;XNATypes;System.Collections.Immutable;System.Reflection.Metadata">
-      <HintPath>$(GameDir)%(Identity).dll</HintPath>
-      <Private>false</Private>
-    </Reference>
   </ItemGroup>
 </Project>

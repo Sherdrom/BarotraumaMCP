@@ -7,8 +7,11 @@ using System.Xml.Linq;
 
 namespace BarotraumaMCP;
 
-internal sealed class LocalGame
+internal sealed class LocalGame(bool server, string platform)
 {
+    internal LocalGame(bool server) : this(server, OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "Mac" : "Linux") { }
+    internal string BinaryName => (server ? "DedicatedServer" : "Barotrauma") + (platform == "Windows" ? ".exe" : "");
+    internal string PluginPath(string mod, string side) => Path.Combine(mod, "bin", platform, side, "BarotraumaMCP" + side + ".dll");
     internal string Dir
     {
         get
@@ -16,20 +19,20 @@ internal sealed class LocalGame
             if (Environment.GetEnvironmentVariable("BAROTRAUMA_GAME_DIR") is { Length: > 0 } path) return Path.GetFullPath(path);
             foreach (string start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
                 for (var d = new DirectoryInfo(start); d != null; d = d.Parent)
-                    if (File.Exists(Path.Combine(d.FullName, "Barotrauma.dll")) && Directory.Exists(Path.Combine(d.FullName, "LocalMods"))) return d.FullName;
-            throw new DirectoryNotFoundException("Set BAROTRAUMA_GAME_DIR to Barotrauma.app/Contents/MacOS.");
+                    if (File.Exists(Path.Combine(d.FullName, server ? "DedicatedServer.dll" : "Barotrauma.dll")) && Directory.Exists(Path.Combine(d.FullName, "LocalMods"))) return d.FullName;
+            throw new DirectoryNotFoundException("Set BAROTRAUMA_GAME_DIR to the directory containing the game executable and LocalMods.");
         }
     }
 
     internal int[] Pids()
     {
         var pids = new List<int>();
-        string exe = Path.Combine(Dir, "Barotrauma");
-        foreach (var process in Process.GetProcessesByName("Barotrauma"))
+        string exe = Path.Combine(Dir, BinaryName);
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(BinaryName)))
         {
             using (process)
             {
-                try { if (process.MainModule?.FileName == exe) pids.Add(process.Id); }
+                try { if (string.Equals(process.MainModule?.FileName, exe, platform == "Windows" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) pids.Add(process.Id); }
                 catch (InvalidOperationException) { /* The process exited during enumeration. */ }
                 catch (System.ComponentModel.Win32Exception) { /* No access to this process. */ }
             }
@@ -64,11 +67,12 @@ internal sealed class LocalGame
                 string.Equals(Attr(p, "name"), mod, ignoreCase) ||
                 (Attr(p, "path") is { Length: > 0 } path &&
                  Path.GetFullPath(path.Replace('\\', '/'), dir).Equals(manifest, ignoreCase)));
-            if (!enabled) return ("Disabled", "BarotraumaMCP is disabled. Enable it in the game's Mods menu and apply the changes.");
+            if (!enabled) return ("Disabled", server ? "Enable BarotraumaMCP in this server installation's package list."
+                : "BarotraumaMCP is disabled. Enable it in the game's Mods menu and apply the changes.");
 
-            string dll = Path.Combine(folder, "bin/Mac/Client/BarotraumaMCPClient.dll");
-            using var stream = File.OpenRead(dll);
-            string hash = Convert.ToHexString(MD5.HashData(stream));
+            string dll = PluginPath(folder, server ? "Server" : "Client");
+            if (!File.Exists(dll)) return ("Missing", "Missing plugin binary: " + dll);
+            if (server) return ("Enabled", "DedicatedServer loads enabled packages without an approval window. " + reason);
             var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
             var approvals = ReadRoot(Path.Combine(dir, "Data/approvedassemblies.xml"));
             foreach (var entry in approvals?.Elements() ?? [])
@@ -79,14 +83,22 @@ internal sealed class LocalGame
                 hashes[path] = saved;
             }
             // Native Md5Hash accepts a 7-32 digit prefix, and approval paths are case-sensitive.
-            bool Matches(string saved) => hash.StartsWith(saved, ignoreCase);
-            string status = hashes.TryGetValue(dll, out var previous)
-                ? (Matches(previous) ? "Approved" : "Modified")
-                : (hashes.Values.Any(Matches) ? "Moved" : "New");
-            // A valid package signature exempts the plugin from the game's approval prompt.
-            if (status == "Approved" || File.Exists(Path.Combine(folder, "assemblies.sig"))) return (status, reason);
-            string change = status switch { "Modified" => "has changed", "Moved" => "has moved", _ => "has not been approved" };
-            return (status, $"BarotraumaMCPClient.dll {change}. Confirm the plugin approval prompt in the game window.");
+            if (File.Exists(Path.Combine(folder, "assemblies.sig"))) return (null, reason);
+            // The client checks both target assemblies matching its platform.
+            foreach (string side in new[] { "Client", "Server" })
+            {
+                string path = PluginPath(folder, side);
+                if (!File.Exists(path)) return ("Missing", "Missing plugin binary: " + path);
+                using var stream = File.OpenRead(path);
+                string hash = Convert.ToHexString(MD5.HashData(stream));
+                bool Matches(string saved) => hash.StartsWith(saved, ignoreCase);
+                string status = hashes.TryGetValue(path.Replace(Path.DirectorySeparatorChar, '/'), out var previous) ? (Matches(previous) ? "Approved" : "Modified")
+                    : (hashes.Values.Any(Matches) ? "Moved" : "New");
+                if (status == "Approved") continue;
+                string change = status switch { "Modified" => "has changed", "Moved" => "has moved", _ => "has not been approved" };
+                return (status, $"{Path.GetFileName(path)} {change}. Confirm the plugin approval prompt in the game window.");
+            }
+            return ("Approved", reason);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {
@@ -97,25 +109,53 @@ internal sealed class LocalGame
     internal async Task Launch()
     {
         if (Pids().Length > 0) return;
-        string app = Path.GetFullPath(Path.Combine(Dir, "../.."));
-        if (!app.EndsWith(".app", StringComparison.OrdinalIgnoreCase) || !File.Exists(Path.Combine(Dir, "Barotrauma")))
-            throw new InvalidOperationException("Missing Barotrauma.app executable in configured game directory.");
-        // Provide Barotrauma's Steam AppID so SteamAPI_Init succeeds when launching the .app directly.
-        var result = await Run("/usr/bin/open", ["--env", "SteamAppId=602960", "-a", app], Dir, 15);
-        if (result.exitCode != 0) throw new InvalidOperationException(result.output);
+        string exe = Path.Combine(Dir, BinaryName);
+        if (!File.Exists(exe)) throw new FileNotFoundException("Missing game executable.", exe);
+        if (platform == "Mac" && !server)
+        {
+            string app = Path.GetFullPath(Path.Combine(Dir, "../.."));
+            if (!app.EndsWith(".app", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Expected an installed Barotrauma.app.");
+            var result = await Run("/usr/bin/open", ["-a", app], Dir, 15);
+            if (result.exitCode != 0) throw new InvalidOperationException(result.output);
+            return;
+        }
+        // A long-lived child must not inherit the MCP protocol streams.
+        var info = new ProcessStartInfo(exe) { WorkingDirectory = Dir, UseShellExecute = platform == "Windows" };
+        if (platform != "Windows")
+        {
+            info.FileName = "/bin/sh";
+            foreach (string arg in new[] { "-c", "exec \"$@\" </dev/null >/dev/null 2>&1", "barotrauma", exe }) info.ArgumentList.Add(arg);
+        }
+        using var child = Process.Start(info) ?? throw new InvalidOperationException("Failed to launch " + exe);
     }
 
-    internal async Task Stop()
+    internal async Task Stop(int[] pids)
     {
-        foreach (int pid in Pids())
+        foreach (int pid in pids)
         {
-            // AppKit sends a normal quit event to this exact application process.
-            var quit = await Run("/usr/bin/osascript", ["-l", "JavaScript", "-e",
-                $"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).terminate"], Dir, 10);
-            if (quit.exitCode != 0) throw new InvalidOperationException("Quit request failed: " + quit.output);
+            if (!Pids().Contains(pid)) continue;
+            if (platform == "Windows")
+            {
+                using var process = Process.GetProcessById(pid);
+                if (!process.CloseMainWindow() && !process.HasExited)
+                    throw new InvalidOperationException("No main window accepted the close request. Use the server console's quit command.");
+            }
+            else
+            {
+                var quit = platform == "Mac" && !server
+                    ? await Run("/usr/bin/osascript", ["-l", "JavaScript", "-e",
+                        $"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).terminate"], Dir, 10)
+                    : await Run("/bin/kill", ["-TERM", pid.ToString()], Dir, 10);
+                if (quit.exitCode != 0 && Pids().Contains(pid)) throw new InvalidOperationException("Quit request failed: " + quit.output);
+            }
         }
+        await WaitForExit(pids);
+    }
+
+    internal async Task WaitForExit(int[] pids)
+    {
         var timer = Stopwatch.StartNew();
-        while (Pids().Length > 0)
+        while (Pids().Intersect(pids).Any())
         {
             if (timer.Elapsed.TotalSeconds >= 20) throw new TimeoutException("Game did not exit within 20 seconds. Check for a quit dialog.");
             await Task.Delay(200);
@@ -125,7 +165,7 @@ internal sealed class LocalGame
     internal object Crash(JsonElement a)
     {
         int limit = a.Int("limit", 3, 1, 10), max = a.Int("max_chars", 12000, 1, 65536);
-        return new DirectoryInfo(Dir).EnumerateFiles("crashreport*.log").Where(f => f.LinkTarget == null)
+        return new DirectoryInfo(Dir).EnumerateFiles(server ? "servercrashreport*.log" : "crashreport*.log").Where(f => f.LinkTarget == null)
             .OrderByDescending(f => f.LastWriteTimeUtc).Take(limit).Select(file =>
             {
                 using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
