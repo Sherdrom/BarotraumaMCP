@@ -65,6 +65,7 @@ internal static class Program
         using var rpc = new HostClient(host, scratch, port);
         rpc.Handshake("2025-11-25").GetAwaiter().GetResult();
         rpc.CheckCatalog().GetAwaiter().GetResult();
+        HostClient.CheckTwoPeers(host, scratch).GetAwaiter().GetResult();
         var offline = rpc.Value("game_status").Result;
         Check(!offline.GetProperty("online").GetBoolean() && offline.GetProperty("approvalStatus").ValueKind == JsonValueKind.Null,
             "host available before game without attributing offline status to approval");

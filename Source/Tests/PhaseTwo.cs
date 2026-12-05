@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Barotrauma;
+using Barotrauma.Networking;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 
@@ -28,6 +29,54 @@ internal static class PhaseTwo
         }
     }
 
+    // Supply the peer normally created alongside the graphical HUD by the GameClient constructor.
+    private static bool HeadlessClient(GameClient __instance, string newName, Endpoint endpoint)
+    {
+        Program.Check(newName == "Smoke" && endpoint.StringRepresentation == "127.0.0.1:27015", "direct connect uses native endpoint and nickname");
+        var type = typeof(GameClient).Assembly.GetType("Barotrauma.Networking.LidgrenClientPeer", true)!;
+        AccessTools.Property(typeof(GameClient), "ClientPeer").SetValue(__instance, RuntimeHelpers.GetUninitializedObject(type));
+        return false;
+    }
+
+    private static bool SkipRendererCleanup() => false;
+    private static bool SelectHeadlessMenu(MainMenuScreen __instance) { Select(__instance); return false; }
+
+    private static string? suppliedPassword;
+    private static void CapturePassword(string password) => suppliedPassword = password;
+
+    private static void ConnectFromMenu(Func<string, object?, JsonElement> call)
+    {
+        var fixture = new Harmony("smoke.mp.menu");
+        var menu = GameMain.MainMenuScreen;
+        const string secret = "smoke-direct-connect-only";
+        try
+        {
+            CreatureMetrics.Init();
+            GameMain.MainMenuScreen = (MainMenuScreen)Screen.Selected;
+            fixture.Patch(AccessTools.Constructor(typeof(GameClient), [typeof(string), typeof(Endpoint), typeof(string), typeof(Option<int>)]),
+                prefix: new HarmonyMethod(typeof(PhaseTwo), nameof(HeadlessClient)));
+            fixture.Patch(AccessTools.DeclaredMethod(typeof(GameMain), nameof(GameMain.CleanUpReferencesToGameSession)),
+                prefix: new HarmonyMethod(typeof(PhaseTwo), nameof(SkipRendererCleanup)));
+            fixture.Patch(AccessTools.DeclaredMethod(typeof(MainMenuScreen), nameof(Screen.Select)),
+                prefix: new HarmonyMethod(typeof(PhaseTwo), nameof(SelectHeadlessMenu)));
+            var result = call("multiplayer", new { action = "connect", name = "Smoke", password = secret });
+            var peer = AccessTools.Property(typeof(GameClient), "ClientPeer").GetValue(GameMain.Client)!;
+            var password = AccessTools.Field(peer.GetType(), "AutomaticallyAttemptedPassword");
+            var send = AccessTools.Method(peer.GetType(), "SendPassword");
+            fixture.Patch(send, postfix: new HarmonyMethod(typeof(PhaseTwo), nameof(CapturePassword)));
+            string? autoAttempt = (string?)password.GetValue(peer);
+            Program.Check(result.GetProperty("connecting").GetBoolean() && !result.ToString().Contains(secret) &&
+                !string.IsNullOrWhiteSpace(autoAttempt) && autoAttempt != secret, "client arms native password challenge without exposing credential");
+            send.Invoke(peer, [autoAttempt]);
+            Program.Check(suppliedPassword == secret && string.IsNullOrEmpty((string?)password.GetValue(peer)), "native password send consumes one automatic attempt");
+            var left = call("multiplayer", new { action = "disconnect" });
+            Program.Check(left.GetProperty("disconnected").GetBoolean() && left.GetProperty("mainMenu").GetBoolean() && GameMain.Client == null,
+                "native quit cancels connection and restores main menu");
+            Program.Check(!call("get_console_logs", new { limit = 200 }).ToString().Contains(secret), "native console omits credential");
+        }
+        finally { suppliedPassword = null; fixture.UnpatchSelf(); GameMain.Client = null; GameMain.MainMenuScreen = menu; }
+    }
+
     internal static void Run(Assembly plugin, HostClient rpc, Action<Task> pump, Action tick, bool full)
     {
         JsonElement Call(string name, object? args = null)
@@ -42,13 +91,23 @@ internal static class PhaseTwo
         Fails("step_frames", new { }, "single-player");
         Fails("control_character", new { action = "shoot" }, "running round");
         Fails("combat_metrics", new { action = "start" }, "running round");
+        var menuHealth = Call("game_status").GetProperty("health");
+        Program.Check(!menuHealth.GetProperty("connected").GetBoolean() && !menuHealth.GetProperty("isMultiplayer").GetBoolean() &&
+            menuHealth.GetProperty("clientCount").GetInt32() == 0 && menuHealth.GetProperty("localCharacterId").ValueKind == JsonValueKind.Null,
+            "single-player health describes an offline client");
+        var disconnected = Call("multiplayer", new { action = "disconnect" });
+        Program.Check(!disconnected.GetProperty("disconnected").GetBoolean() && !disconnected.GetProperty("connected").GetBoolean() &&
+            disconnected.GetProperty("mainMenu").GetBoolean(), "disconnect at menu is idempotent");
+        Fails("multiplayer", new { action = "clients" }, "409");
         var perf = Call("get_perf_stats");
+        Program.Check(perf.GetProperty("network").ValueKind == JsonValueKind.Null, "single-player performance has no network sample");
         Program.Check(perf.GetProperty("lastUpdateMs").GetDouble() > 0 && perf.GetProperty("maxUpdateMs").GetDouble() >= perf.GetProperty("lastUpdateMs").GetDouble()
             && perf.GetProperty("managedBytes").GetInt64() > 0 && perf.GetProperty("gcCollections").GetArrayLength() == 3 &&
             perf.GetProperty("characters").GetInt32() == Character.CharacterList.Count, "native performance snapshot");
 
         if (full)
         {
+            ConnectFromMenu(Call);
             var weak = Buttons(Call, Fails, rpc, pump);
             for (int i = 0; weak.IsAlive && i < 10; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
             Program.Check(!weak.IsAlive, "latest UI snapshot allows a detached button to be collected");
@@ -79,9 +138,27 @@ internal static class PhaseTwo
         var allEntities = (Dictionary<ushort, Entity>)AccessTools.Field(typeof(Entity), "dictionary").GetValue(null)!;
         var otherActor = MakeActor();
         allEntities.Add(otherActorId, otherActor);
+        Fails("multiplayer", new { action = "connect", name = "Smoke", endpoint = "localhost", password = "test" }, "409");
         GameMain.Client = Bare<Barotrauma.Networking.GameClient>();
         try
         {
+            var me = Bare<Barotrauma.Networking.Client>();
+            me.Name = "Smoke"; me.Ping = 17; me.IsOwner = true; me.CharacterID = otherActorId;
+            var other = Bare<Barotrauma.Networking.Client>();
+            AccessTools.Field(other.GetType(), "SessionId").SetValue(other, (byte)5);
+            AccessTools.Field(GameMain.Client.GetType(), "otherClients").SetValue(GameMain.Client, new List<Barotrauma.Networking.Client> { me, other });
+            AccessTools.Field(GameMain.Client.GetType(), "connected").SetValue(GameMain.Client, true);
+            var members = Call("multiplayer", new { action = "clients" });
+            var local = members.GetProperty("clients")[0];
+            var net = Call("get_perf_stats").GetProperty("network");
+            var mpHealth = Call("game_status").GetProperty("health");
+            Program.Check(members.GetProperty("count").GetInt32() == 2 && local.GetProperty("name").ValueEquals("Smoke") &&
+                local.GetProperty("isLocal").GetBoolean() && !members.GetProperty("clients")[1].GetProperty("isLocal").GetBoolean() &&
+                local.GetProperty("isOwner").GetBoolean() && local.GetProperty("characterId").GetUInt16() == otherActorId &&
+                net.GetProperty("ping").GetInt32() == 17 && mpHealth.GetProperty("localCharacterId").GetUInt16() == actor.ID &&
+                mpHealth.GetProperty("connected").GetBoolean() && mpHealth.GetProperty("clientCount").GetInt32() == 2,
+                "connected client health, ownership, local identity and native ping");
+            Fails("multiplayer", new { action = "connect" }, "409");
             Fails("pause_game", new { paused = true }, "single-player");
             Fails("cleanup_entities", new { remove_dead = true }, "single-player");
             Fails("control_character", new { action = "shoot", characterId = otherActorId }, "own character");

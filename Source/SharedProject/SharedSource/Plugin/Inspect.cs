@@ -82,6 +82,50 @@ internal static class Inspect
             } }).ToArray();
     }
 
+    internal static object Snapshots(JsonElement a) => Catalog.EntityIds(a).Distinct()
+        .Select(Entity.FindEntityByID).Where(e => e is (Item or Character or Hull) && !e.Removed)
+        .Select(e =>
+        {
+            var snapshot = new Dictionary<string, object?> { ["id"] = e.ID, ["type"] = e.GetType().Name,
+                ["identifier"] = Identifier(e), ["position"] = XY(e.WorldPosition) };
+            switch (e)
+            {
+                case Item i:
+                    snapshot["condition"] = i.Condition;
+                    snapshot["quality"] = i.Quality;
+                    snapshot["container"] = i.ParentInventory?.Owner?.ID;
+                    snapshot["contained"] = i.Components.OfType<ItemContainer>().SelectMany(c => c.Inventory.AllItems)
+                        .Select(item => item.ID).Distinct().Order().ToArray();
+                    snapshot["components"] = i.Components.Select(c => c switch
+                    {
+                        Door door => (object)new { type = "Door", open = door.IsOpen },
+                        Pump pump => new { type = "Pump", on = pump.IsOn, flow = pump.FlowPercentage },
+                        Engine engine => new { type = "Engine", force = engine.Force },
+                        LightComponent light => new { type = "LightComponent", on = light.IsOn },
+                        PowerContainer battery => new { type = "PowerContainer", charge = battery.Charge, rechargeSpeed = battery.RechargeSpeed },
+                        Reactor reactor => new { type = "Reactor", fissionRate = reactor.FissionRate, turbineOutput = reactor.TurbineOutput },
+                        ItemContainer container => new { type = "ItemContainer", autoFill = container.AutoFill },
+                        _ => null
+                    }).Where(c => c != null).ToArray();
+                    break;
+                case Character c:
+                    snapshot["team"] = c.TeamID.ToString();
+                    snapshot["health"] = c.Vitality;
+                    snapshot["dead"] = c.IsDead;
+                    snapshot["unconscious"] = c.IsUnconscious;
+                    snapshot["hull"] = c.CurrentHull?.ID;
+                    snapshot["heldItems"] = c.HeldItems.Select(i => i.ID).Distinct().Order().ToArray();
+                    snapshot["afflictions"] = c.CharacterHealth.GetAllAfflictions().Where(f => f.Strength > 0)
+                        .GroupBy(f => f.Prefab.Identifier.Value).ToDictionary(g => g.Key, g => g.Sum(f => f.Strength));
+                    break;
+                case Hull h:
+                    snapshot["water"] = h.WaterPercentage;
+                    snapshot["oxygen"] = h.OxygenPercentage;
+                    break;
+            }
+            return snapshot;
+        }).ToArray();
+
     private static string Name(Entity e) => e switch { Item i => i.Name, Character c => c.Name, Hull h => h.DisplayName?.Value ?? h.RoomName, _ => "" };
 
     private static string Identifier(Entity entity) => entity switch

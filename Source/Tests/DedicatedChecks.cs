@@ -2,6 +2,7 @@ extern alias server;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -201,7 +202,12 @@ internal static class DedicatedChecks
             using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await http.PostAsync($"http://127.0.0.1:{port}/tools/capture_screenshot", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
             Program.Check(response.StatusCode == HttpStatusCode.Conflict, "dedicated native HTTP rejects screenshot without waiting for a frame");
-            await Round(rpc);
+            foreach (string action in new[] { "connect", "disconnect" })
+            {
+                using var refusal = await http.PostAsJsonAsync($"http://127.0.0.1:{port}/tools/multiplayer", new { action });
+                Program.Check(refusal.StatusCode == HttpStatusCode.Conflict, "native dedicated rejects " + action);
+            }
+            await Round(rpc, http, port);
             await rpc.Value("stop_game", server);
             status = await rpc.Value("game_status", server);
             Program.Check(!status.GetProperty("running").GetBoolean() && !status.GetProperty("online").GetBoolean(), "dedicated native quit, process exited and listener closed");
@@ -227,7 +233,7 @@ internal static class DedicatedChecks
         }
     }
 
-    private static async Task Round(HostClient rpc)
+    private static async Task Round(HostClient rpc, HttpClient http, int port)
     {
         var server = new { target = "server" };
         await rpc.Value("start_sub_test", server);
@@ -238,6 +244,18 @@ internal static class DedicatedChecks
             if (status.TryGetProperty("health", out var health) && health.GetProperty("inRound").GetBoolean()) break;
             if (timer.Elapsed.TotalSeconds > 45) throw new TimeoutException("Dedicated round did not start.");
             await Task.Delay(150);
+        }
+        var healthNow = (await rpc.Value("game_status", server)).GetProperty("health");
+        var clients = await rpc.Value("multiplayer", new { target = "server", action = "clients" });
+        Program.Check(healthNow.GetProperty("isMultiplayer").GetBoolean() && healthNow.GetProperty("connected").GetBoolean() &&
+            healthNow.GetProperty("localCharacterId").ValueKind == JsonValueKind.Null && healthNow.GetProperty("clientCount").GetInt32() == 0 &&
+            clients.GetProperty("count").GetInt32() == 0 && clients.GetProperty("clients").GetArrayLength() == 0,
+            "live dedicated round reports multiplayer health and actual empty roster");
+        async Task<JsonElement> Snapshot(params int[] ids)
+        {
+            using var reply = await http.PostAsJsonAsync($"http://127.0.0.1:{port}/tools/diff_entity", new { ids });
+            reply.EnsureSuccessStatusCode();
+            return await reply.Content.ReadFromJsonAsync<JsonElement>();
         }
         var paused = await rpc.Value("pause_game", new { target = "server", paused = true });
         var hulls = await rpc.Value("inspect_entity", new { target = "server", query = "hull", limit = 20 });
@@ -260,6 +278,14 @@ internal static class DedicatedChecks
         var actorPos = actor.GetProperty("position");
         var handItem = await rpc.Value("spawn_item", new { target = "server", identifier = "wrench", characterId, placement = "player_hand" });
         int handItemId = handItem.GetProperty("id").GetInt32();
+        var snapshots = await Snapshot(boxId, cellId, characterId, rooms[0].GetProperty("id").GetInt32());
+        var net = perf.GetProperty("network");
+        Program.Check(net.GetProperty("bufferedEntityEvents").GetInt32() >= 0 && net.GetProperty("clientCount").GetInt32() == 0 &&
+            snapshots[0].GetProperty("contained")[0].GetInt32() == cellId && snapshots[0].GetProperty("components").EnumerateArray()
+                .Any(c => c.GetProperty("type").ValueEquals("ItemContainer") && !c.GetProperty("autoFill").GetBoolean()) &&
+            snapshots[1].GetProperty("container").GetInt32() == boxId && snapshots[2].GetProperty("heldItems")[0].GetInt32() == handItemId &&
+            !snapshots[2].GetProperty("unconscious").GetBoolean() && snapshots[3].GetProperty("oxygen").GetDouble() >= 0 &&
+            snapshots[3].GetProperty("water").GetDouble() >= 0, "live dedicated network stats and item, character and hull sync snapshots");
         var invItem = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", characterId });
         int invItemId = invItem.GetProperty("id").GetInt32();
         var floorItem = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", characterId, placement = "world" });
@@ -315,6 +341,9 @@ internal static class DedicatedChecks
         var state = await rpc.Value("set_character_state", new { target = "server", characterId, teleport = destination, afflictions = new[] { new { identifier = "burn", strength = 12 } } });
         Program.Check(state.GetProperty("afflictions").ToString().Contains("burn") && state.GetProperty("hull").GetInt32() == rooms[1].GetProperty("id").GetInt32() &&
             Math.Abs(state.GetProperty("position").GetProperty("x").GetSingle() - destination.GetProperty("x").GetSingle()) < 2, "dedicated native affliction and teleport between hulls");
+        var injury = (await Snapshot(characterId))[0].GetProperty("afflictions").GetProperty("burn").GetSingle();
+        Program.Check(Math.Abs(injury - state.GetProperty("afflictions").EnumerateArray().Where(f => f.GetProperty("identifier").ValueEquals("burn"))
+            .Sum(f => f.GetProperty("strength").GetSingle())) < 0.001, "live character snapshot aggregates native burn strength");
         state = await rpc.Value("set_character_state", new { target = "server", characterId, heal_all = true });
         Program.Check(!state.GetProperty("afflictions").ToString().Contains("burn"), "dedicated heal cleared burn");
         var gun = await rpc.Value("spawn_item", new { target = "server", identifier = "revolver", characterId, placement = "player_hand" });

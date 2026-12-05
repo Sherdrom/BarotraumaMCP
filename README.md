@@ -145,21 +145,21 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 ## 双端路由说明
 
-除离线工具 `build_mod` 外，其余 29 个工具均支持可选参数 `target: "client" | "server"`（默认 `"client"`）：
+31 个工具中，29 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 在 Host 本地执行，`diff_entity` 同时读取两端，这两个工具均不接受 `target`。
 
-- `target: "client"`：操作本地图形客户端（端口 `27095`），支持全部 29 个工具。
+- `target: "client"`：操作本地图形客户端（MCP 端口 `27095`）。
 - `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 3 个工具（`capture_screenshot`、`inspect_ui`、`interact_ui`）会直接返回 `409`。
 - `spawn_item` 保留了原有的 `target: "player_hand" | "player_inventory" | "world"` 兼容写法；当需要用 `target` 指定 `"client" | "server"` 路由时，使用 `placement` 或 `containerEntityId` 指定物品落点。
 
 ---
 
-## 工具一览（共 29 个）
+## 工具一览（共 31 个）
 
 ### 进程、构建与热重载
 
 | 工具 | 说明 |
 | --- | --- |
-| `game_status` | 查询目标进程 PID、插件在线状态、当前画面、回合状态、待读日志数，以及离线时的插件审批诊断（`Disabled`/`New`/`Moved`/`Modified`/`Approved`） |
+| `game_status` | 查询目标进程 PID、插件在线状态、当前画面、回合状态和待读日志数。`health` 带有 `isMultiplayer`、`connecting`、`connected`、`localCharacterId` 和 `clientCount`。客户端完成原生握手后 `connected` 为真，专服实例就绪时该值为真，专服的本地角色 ID 恒为 `null`。插件离线时返回审批诊断（`Disabled`/`New`/`Moved`/`Modified`/`Approved`） |
 | `launch_game` | 跨平台启动本地图形客户端或 `DedicatedServer`。`wait_ready_seconds` 默认 `0`，最长等待 `60` 秒 |
 | `stop_game` | 向选定进程发送正常退出请求（在线服务端走原生 `quit`，macOS 走 AppKit、Windows 走 `CloseMainWindow`、Linux 走 `SIGTERM`），最多等待 20 秒确认退出 |
 | `read_crash_logs` | 读取最新的客户端 `crashreport*.log` 或服务端 `servercrashreport*.log`（按修改时间倒序）。`limit` 默认 `3`，`max_chars` 默认 `12000` |
@@ -177,6 +177,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | `list_harmony_patches` | 按 `query`（方法签名或 Owner）查询 Harmony 补丁，逐条返回 `kind`/`owner`/`priority`/`before`/`after`；传 `conflicts_only: true` 仅筛选 ≥2 个不同 Owner 的冲突方法 |
 | `inspect_prefab` | 查询 `item` / `character` / `affliction` / `talent` 生效 Prefab（精确 ID 优先，返回来源包与核心属性摘要） |
 | `inspect_entity` | 按实体 `id` 或 `query` 查询实时 `Item` / `Character` / `Hull`（物品附组件类型、浅层字段及容器内物品 ID） |
+| `diff_entity` | 并发比对两端的物品、角色或舱室。传 `id` 或 1–20 个 `ids`，ID 范围 0–65535。`position_tolerance` 默认 5，范围 0–1000，等于阈值时视为一致。其余数值的绝对容差为 0.001。结果含总体及逐实体的 `inSync`、缺失端 `missingOn`、世界坐标距离 `positionDelta` 和各字段的双端取值。两端均缺失也计为不一致 |
 | `set_component_field` | 修改回合中实体的公共实例字段或属性（支持 `bool`/`int`/`float`/`string` 及 `{"x":10,"y":5}`），返回旧值与读回值 |
 | `run_console_command` | 在选定进程执行原生控制台命令并返回即时日志增量 |
 
@@ -184,6 +185,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 | 工具 | 说明 |
 | --- | --- |
+| `multiplayer` | 客户端从主菜单用 `action: "connect"` 直连。可传 `endpoint`（默认 `127.0.0.1:27015`，省略端口取 27015）、昵称 `name`、服务器密码 `password` 和 `wait_connected_seconds`（0–30，默认 0 立即返回）。`disconnect` 退出联机并回主菜单。`clients` 在任一联机端列出玩家 ID、昵称、角色、队伍、ping、是否入局、房主和权限，客户端另有 `isLocal` |
 | `start_sub_test` | 客户端开启单人 `TestMode`，服务端在大厅请求启动 `Sandbox` 回合（`submarine` 默认 `Dugong`） |
 | `end_round` | 客户端退回主菜单（战役仅在友好前哨站走原版保存退出），服务端执行原生 `EndGame` 回到大厅 |
 | `spawn_item` | 按世界坐标、`containerEntityId` 或角色 `placement` 刷出物品。角色落点支持 `player_hand`、`player_inventory`、`world` 和五个穿戴槽 `head`、`inner_clothes`、`outer_clothes`、`card`、`bag`。专服或指定 NPC 可传 `characterId`。穿戴需要兼容空槽，失败会清理临时物品并返回 409。支持 `condition`（0–100%）与 `quality`（0–3） |
@@ -198,7 +200,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | `pause_game` | `paused: true` 冻结世界更新（检查、渲染、截屏继续运行），`false` 恢复 |
 | `step_frames` | 暂停状态下精确推进 `1–60` 个原生 60 Hz 固定步，返回步数与最新 `roundTime` |
 | `control_character` | `aim` 以坐标或 `targetEntityId` 瞄准，`shoot` 按时长或 `shots` 射击，`reload` 装弹。`select_slot` 装备快捷栏 0–9、右手 10 或左手 11。`move` 需要 `direction`（left/right/up/down），可传 `run`、`crouch`，默认 500 ms。`use` 可传 `mode`（use/select/deselect）、`targetEntityId`，默认 200 ms。时长 `duration_ms` 为 16–5000。`drop` 按 `slot` 或 `itemId` 丢弃，省略时丢第一件手持物品。`clear` 释放输入并恢复接管前启用的 AI。联机客户端仅能操作本机玩家，专服用 `characterId` 指定角色 |
-| `get_perf_stats` | 读取最近/最长 Update 耗时、物品/角色/舱室数、托管内存及各代 GC 计数（客户端额外返回 FPS 与粒子数） |
+| `get_perf_stats` | 读取最近/最长 Update 耗时、物品/角色/舱室数、托管内存及各代 GC 计数。客户端另有 FPS 与粒子数。联机时 `network` 返回在线人数，客户端还有原生 ping（毫秒，暂无样本时为 `null`）及服务端最近确认收到的客户端实体事件 ID，专服还有缓冲的实体事件数。单机时 `network` 为 `null` |
 | `combat_metrics` | `start` / `read` / `stop`（可选 `reset: true`）采样发射弹丸数、角色与结构命中伤害、最近 50 条事件与伤病增量、窗口 FPS、最长 Update 及 GC 增量 |
 
 ### 图形 UI 与原生截屏（仅客户端）
@@ -231,6 +233,14 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 3. 循环调用 `control_character {"action":"shoot","targetEntityId":123,"shots":1}`、`step_frames {"frames":1}`、`capture_screenshot {}`，再通过 `combat_metrics {"action":"read"}` 核对每发弹丸命中、伤势增量与剩余血量。
 4. 结束后释放状态：`control_character {"action":"clear"}`、`combat_metrics {"action":"stop"}`、`pause_game {"paused":false}`。
 5. 用 `inspect_ui {"query":"GUIButton"}` 找出支持 `click` 的节点，可先用 `capture_screenshot {"nodeId":12}` 查看局部，再调用 `interact_ui {"action":"click","nodeId":12}`。
+
+### 3. 本地客户端与专服同步比对
+
+1. 依次调用 `launch_game {"target":"server","wait_ready_seconds":60}` 和 `launch_game {"wait_ready_seconds":60}`。
+2. 从客户端主菜单调用 `multiplayer {"action":"connect","name":"Tester","wait_connected_seconds":30}`。专服启用密码时，一并传入 `password`。用 `multiplayer {"target":"server","action":"clients"}` 核对名单。
+3. 客户端就绪后调用 `start_sub_test {"target":"server","submarine":"Dugong"}`。两端的 `game_status` 都显示 `inRound: true` 后，通过 `inspect_entity {"target":"server","query":"toolbox","limit":1}` 取得实际物品 ID。
+4. 以物品 ID 123 为例，调用 `diff_entity {"id":123,"position_tolerance":5}`。移动实体的双端采样可能跨帧，可在静止后复查。用 `get_perf_stats {}` 和 `get_perf_stats {"target":"server"}` 查看同期网络统计。
+5. 调用 `multiplayer {"action":"disconnect"}` 让客户端回主菜单，再用 `end_round {"target":"server"}` 结束专服回合。
 
 ---
 

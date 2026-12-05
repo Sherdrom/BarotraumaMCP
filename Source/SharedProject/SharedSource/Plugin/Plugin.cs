@@ -72,6 +72,8 @@ public sealed class Plugin : IBarotraumaPlugin
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain), "Update", [typeof(GameTime)]),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeUpdate)), postfix: new HarmonyMethod(typeof(Plugin), nameof(OnUpdate)),
                 transpiler: new HarmonyMethod(typeof(Simulation), nameof(Simulation.UpdateLoop)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(GameMain).Assembly.GetType("Barotrauma.Networking.LidgrenClientPeer"), "SendPassword"),
+                prefix: new HarmonyMethod(typeof(Multiplayer), nameof(Multiplayer.SupplyPassword)));
             // Client UpdateNetInput runs before Character.Control; override CursorPosition first so MP input packets carry the aimed angle.
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Character), "UpdateNetInput"),
                 prefix: new HarmonyMethod(typeof(TestInput), nameof(TestInput.BeforeControl)));
@@ -97,6 +99,7 @@ public sealed class Plugin : IBarotraumaPlugin
         if (active is not { } plugin) return;
 #if CLIENT
         plugin.Stats.EndUpdate();
+        Multiplayer.CheckPassword();
 #endif
         plugin.Time.Check();
         plugin.Input.Check();
@@ -115,7 +118,10 @@ public sealed class Plugin : IBarotraumaPlugin
     private object Execute(string name, JsonElement a) => name switch
     {
         "health" => new { alive = true, pid = Environment.ProcessId, screen = Screen.Selected?.GetType().Name, inRound = InRound,
-            mainMenu = AtMenu, pendingLogs = logs.Unread, seq = logs.Latest },
+            isMultiplayer = GameMain.NetworkMember != null, connected = Multiplayer.Connected, connecting = Multiplayer.Connecting,
+            localCharacterId = Multiplayer.LocalCharacterId, clientCount = Multiplayer.Count, mainMenu = AtMenu, pendingLogs = logs.Unread, seq = logs.Latest },
+        "multiplayer" => MultiplayerAction(a),
+        "diff_entity" => Inspect.Snapshots(a),
         "get_console_logs" => logs.Read(a),
         "list_mods" => ModTools.List(),
         "plugin_unload" or "plugin_load" => ModTools.Change(name, a.Text("mod"), workspace, logs),
@@ -137,6 +143,25 @@ public sealed class Plugin : IBarotraumaPlugin
         _ => throw new ApiError(404, "Unknown game tool.")
     };
 
+    private object MultiplayerAction(JsonElement a)
+    {
+        string action = a.Text("action");
+        if (action == "clients") return Multiplayer.Clients();
+#if CLIENT
+        if (action == "connect") return Multiplayer.Connect(a);
+        bool disconnected = GameMain.Client != null;
+        if (disconnected)
+        {
+            EndSession();
+            Multiplayer.ClearPassword();
+            GameMain.QuitToMainMenu(save: false);
+        }
+        return new { disconnected, connected = Multiplayer.Connected, mainMenu = AtMenu };
+#else
+        throw new ApiError(409, "Connect and disconnect require a graphical client.");
+#endif
+    }
+
     private void EndSession()
     {
         Time.Clear();
@@ -148,6 +173,7 @@ public sealed class Plugin : IBarotraumaPlugin
     {
         EndSession();
 #if CLIENT
+        Multiplayer.ClearPassword();
         ui.Clear();
 #endif
         logs.Stop();

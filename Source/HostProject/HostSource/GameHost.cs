@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
@@ -13,7 +14,7 @@ internal sealed class GameHost(bool server) : IDisposable
     internal static object Text(string text, bool isError = false) => new { content = new[] { new { type = "text", text } }, isError };
     private static object Json(object value, bool error = false) => Text(JsonSerializer.Serialize(value), error);
 
-    private async Task<JsonElement> Request(string name, object? args = null, CancellationToken token = default)
+    private async Task<JsonElement> Request(string name, object? args = null, CancellationToken token = default, bool privateErrors = false)
     {
         string variable = server ? "BAROTRAUMA_MCP_SERVER_URL" : "BAROTRAUMA_MCP_URL";
         string address = Environment.GetEnvironmentVariable(variable) ?? (server ? "http://127.0.0.1:27096" : "http://127.0.0.1:27095");
@@ -30,8 +31,127 @@ internal sealed class GameHost(bool server) : IDisposable
         {
             string body = await response.Content.ReadAsStringAsync(token);
             if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"Game {(int)response.StatusCode}: {body}", null, response.StatusCode);
+                throw new HttpRequestException($"Game {(int)response.StatusCode}: " + (privateErrors ? "Multiplayer connection request failed." : body), null, response.StatusCode);
             return JsonSerializer.Deserialize<JsonElement>(body);
+        }
+    }
+
+    internal static async Task<object> DiffEntities(GameHost server, GameHost client, JsonElement args)
+    {
+        var ids = Catalog.EntityIds(args);
+        var query = new { ids = ids.Distinct().ToArray() };
+        async Task<Dictionary<ushort, JsonElement>> Snapshot(GameHost host, string side)
+        {
+            try
+            {
+                var rows = await host.Request("diff_entity", query);
+                return rows.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetUInt16());
+            }
+            catch (Exception ex) { throw new IOException(side + ": " + ex.Message, ex); }
+        }
+
+        var s = Snapshot(server, "server");
+        var c = Snapshot(client, "client");
+        var both = Task.WhenAll(s, c);
+        try { await both; }
+        catch when (both.Exception != null)
+        {
+            throw new IOException(string.Join(" / ", both.Exception.InnerExceptions.Select(e => e.Message)));
+        }
+        var tolerance = args.TryGetProperty("position_tolerance", out var t) ? t.GetDouble() : 5;
+        var results = ids.Select(id =>
+        {
+            bool onServer = s.Result.TryGetValue(id, out var left), onClient = c.Result.TryGetValue(id, out var right);
+            string? missingOn = onServer ? (onClient ? null : "client") : (onClient ? "server" : "both");
+            double? positionDelta = null;
+            var diffs = new List<object>();
+            if (missingOn == null)
+            {
+                var a = left.GetProperty("position");
+                var b = right.GetProperty("position");
+                double dx = a.GetProperty("x").GetDouble() - b.GetProperty("x").GetDouble();
+                double dy = a.GetProperty("y").GetDouble() - b.GetProperty("y").GetDouble();
+                positionDelta = Math.Sqrt(dx * dx + dy * dy);
+                if (positionDelta > tolerance) diffs.Add(new { field = "position", server = a, client = b });
+                CompareFields("", left, right, diffs);
+            }
+            return new { id, inSync = missingOn == null && diffs.Count == 0, missingOn, positionDelta, diffs };
+        }).ToArray();
+        return Json(new { inSync = results.All(r => r.inSync), results });
+    }
+
+    private static void CompareFields(string field, JsonElement a, JsonElement b, List<object> diffs)
+    {
+        if (a.ValueKind == b.ValueKind)
+        {
+            switch (a.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    foreach (var key in a.EnumerateObject().Select(p => p.Name).Union(b.EnumerateObject().Select(p => p.Name)))
+                    {
+                        if (field == "" && key == "position") continue;
+                        a.TryGetProperty(key, out var av);
+                        b.TryGetProperty(key, out var bv);
+                        CompareFields(field == "" ? key : field + "." + key, av, bv, diffs);
+                    }
+                    return;
+                case JsonValueKind.Array when field == "components" && a.GetArrayLength() == b.GetArrayLength():
+                    for (int i = 0; i < a.GetArrayLength(); i++) CompareFields($"components[{i}]", a[i], b[i], diffs);
+                    return;
+                case JsonValueKind.Number:
+                    if (Math.Abs(a.GetDouble() - b.GetDouble()) <= 0.001) return;
+                    break;
+                case JsonValueKind.Array when field is "heldItems" or "contained":
+                    if (a.EnumerateArray().Select(i => i.GetUInt16()).ToHashSet().SetEquals(b.EnumerateArray().Select(i => i.GetUInt16()))) return;
+                    break;
+                case JsonValueKind.String:
+                    if (a.ValueEquals(b.GetString())) return;
+                    break;
+                case JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null: return;
+            }
+        }
+        diffs.Add(new { field, server = a.ValueKind == JsonValueKind.Undefined ? (JsonElement?)null : a,
+            client = b.ValueKind == JsonValueKind.Undefined ? (JsonElement?)null : b });
+    }
+
+    private async Task<object> Multiplayer(JsonElement a)
+    {
+        if (!a.GetProperty("action").ValueEquals("connect")) return Json(await Request("multiplayer", a));
+        // Resolve DNS on the Host so a slow lookup cannot stall the game's main thread.
+        var (host, port) = Catalog.ServerAddress(a.Text("endpoint", "127.0.0.1:27015"));
+        if (!IPAddress.TryParse(host, out var address))
+        {
+            using var lookup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try
+            {
+                var addresses = await Dns.GetHostAddressesAsync(host, lookup.Token);
+                address = addresses.FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork) ?? addresses.FirstOrDefault();
+            }
+            catch (SocketException) { throw new ArgumentException("Cannot resolve endpoint host."); }
+            catch (OperationCanceledException) { throw new TimeoutException("Endpoint lookup timed out."); }
+            if (address == null) throw new ArgumentException("Cannot resolve endpoint host.");
+        }
+        var fields = a.EnumerateObject().Where(p => p.Name != "wait_connected_seconds").ToDictionary(p => p.Name, p => p.Value);
+        fields["endpoint"] = JsonSerializer.SerializeToElement(new IPEndPoint(address, port).ToString());
+        bool privateErrors = a.TryGetProperty("password", out _);
+        var reply = await Request("multiplayer", fields, privateErrors: privateErrors);
+        bool connected = reply.GetProperty("connected").GetBoolean();
+        int seconds = a.Int("wait_connected_seconds", 0, 0, 30);
+        if (seconds == 0 || connected) return Json(new { connected, connecting = reply.GetProperty("connecting").GetBoolean() });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+        try
+        {
+            while (true)
+            {
+                var health = await Request("health", token: timeout.Token, privateErrors: privateErrors);
+                if (health.GetProperty("connected").GetBoolean()) return Json(new { connected = true, connecting = false });
+                if (!health.GetProperty("connecting").GetBoolean()) throw new IOException("Client disconnected before completing the handshake.");
+                await Task.Delay(150, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Client did not connect within {seconds}s.");
         }
     }
 
@@ -39,6 +159,7 @@ internal sealed class GameHost(bool server) : IDisposable
     {
         switch (name)
         {
+            case "multiplayer": return await Multiplayer(a);
             case "game_status":
                 var pids = game.Pids();
                 try { return Json(new { running = pids.Length > 0, pids, online = true, health = await Request("health") }); }

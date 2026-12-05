@@ -42,7 +42,7 @@ internal static class Catalog
         string name = tool.GetProperty("name").GetString()!;
         var spec = tool.GetProperty("inputSchema");
         var properties = spec.GetProperty("properties").EnumerateObject().ToDictionary(p => p.Name, p => (object)p.Value);
-        if (name != "build_mod") properties["target"] = name == "spawn_item"
+        if (name is not ("build_mod" or "diff_entity")) properties["target"] = name == "spawn_item"
             ? Choice("client", "server", "world", "player_hand", "player_inventory") : Choice("client", "server");
         return new { name, description = tool.GetProperty("description"), inputSchema = new { type = "object", properties,
             required = spec.GetProperty("required"), additionalProperties = false } };
@@ -51,9 +51,20 @@ internal static class Catalog
     private static readonly object MaxSide = Int(1, 2560);
     private static readonly object Crop = Schema(new { x = Index, y = Index, width = Index, height = Index });
 
+    private static readonly object SyncIds = new { type = "array", items = Id, minItems = 1, maxItems = 20 };
+    private static readonly object Tolerance = new { type = "number", minimum = 0, maximum = 1000 };
+    private static readonly object ConnectWait = Int(0, 30);
+
     internal static readonly JsonElement[] Tools =
     [
-        Tool("game_status", "Check the selected process and plugin health, screen, round and unread console count.", new { }),
+        Describe("multiplayer", "Connect from the client menu (default 127.0.0.1:27015), disconnect to menu, or list online clients on either side. Optional wait polls for the native handshake.", Forms(
+            new { action = Choice("connect", "disconnect", "clients"), endpoint = Text, name = Text, password = AnyText, wait_connected_seconds = ConnectWait }, ["action"],
+            [Schema(new { action = Choice("connect"), endpoint = Text, name = Text, password = AnyText, wait_connected_seconds = ConnectWait }, "action"),
+             Schema(new { action = Choice("disconnect", "clients") }, "action")])),
+        Describe("diff_entity", "Compare server and client snapshots of one id or up to 20 ids. World position tolerance defaults to 5.", Forms(
+            new { id = Id, ids = SyncIds, position_tolerance = Tolerance }, [],
+            [Schema(new { id = Id, position_tolerance = Tolerance }, "id"), Schema(new { ids = SyncIds, position_tolerance = Tolerance }, "ids")])),
+        Tool("game_status", "Check the selected process and plugin health, screen, round, multiplayer connection, client count and unread console count.", new { }),
         Tool("launch_game", "Launch the local client or dedicated server. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
         Tool("stop_game", "Request normal application termination and confirm exit.", new { }),
         Tool("read_crash_logs", "Read the newest crashreport logs, bounded per file.", new { limit = Int(1, 10), max_chars = Int(1, 65536) }),
@@ -97,7 +108,7 @@ internal static class Catalog
              Schema(new { action = Choice("drop"), characterId = Id, slot = Slot, itemId = Id }),
              Schema(new { action = Choice("reload", "clear"), characterId = Id }, "action")],
             ["aim", "targetEntityId"], ["duration_ms", "shots"], ["slot", "itemId"])),
-        Tool("get_perf_stats", "Read update timings, entity counts and GC statistics. Clients also report render FPS and particles.", new { }),
+        Tool("get_perf_stats", "Read update timings, entity counts and GC statistics. Multiplayer includes native network stats. Clients also report render FPS and particles.", new { }),
         Tool("combat_metrics", "Start, read or stop combat and performance sampling. Reset clears the window.", new { action = Choice("start", "read", "stop"), reset = Bool }, "action"),
         Tool("start_sub_test", "Start client TestMode or request a server Sandbox round (default Dugong).", new { submarine = Text }),
         Tool("end_round", "Return to the server lobby or client main menu. The client uses its native campaign save path.", new { }),
@@ -115,14 +126,19 @@ internal static class Catalog
     {
         var tool = Array.Find(Tools, t => t.GetProperty("name").ValueEquals(name));
         if (tool.ValueKind == JsonValueKind.Undefined) throw new ArgumentException("Unknown tool: " + name);
-        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("target", out var target) && name != "build_mod")
+        bool server = false;
+        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("target", out var target) && name is not ("build_mod" or "diff_entity"))
         {
             if (target.ValueKind != JsonValueKind.String) throw new ArgumentException("Invalid target");
-            if (target.ValueEquals("server") && ClientOnly(name)) throw new ArgumentException("Game 409: " + name + " requires a graphical client.");
+            server = target.ValueEquals("server");
+            if (server && ClientOnly(name)) throw new ArgumentException("Game 409: " + name + " requires a graphical client.");
             if (target.GetString() is "client" or "server") args = GameArguments(args);
             else if (name != "spawn_item") throw new ArgumentException("Invalid target");
         }
         ValidateValue(args, tool.GetProperty("inputSchema"), "arguments");
+        if (name == "multiplayer" && server && !args.GetProperty("action").ValueEquals("clients"))
+            throw new ArgumentException("Game 409: connect and disconnect require a graphical client.");
+        if (name == "multiplayer" && args.TryGetProperty("endpoint", out var endpoint)) _ = ServerAddress(endpoint.GetString()!);
         bool Has(string key) => args.TryGetProperty(key, out _);
         if (name == "set_character_state" && !args.Flag("heal_all") && !Has("teleport") && !Has("afflictions"))
             throw new ArgumentException("Supply heal_all, teleport or afflictions.");
@@ -136,6 +152,19 @@ internal static class Catalog
             throw new ArgumentException("Specify either world coordinates or characterId.");
     }
 
+    internal static (string Host, int Port) ServerAddress(string value)
+    {
+        if (System.Net.IPAddress.TryParse(value, out var ip)) return (ip.ToString(), 27015);
+        if (value.Any(char.IsWhiteSpace) || value.IndexOfAny(['/', '\\', '@', '#', '?', '%']) >= 0 || value.EndsWith(':') ||
+            !Uri.TryCreate("udp://" + value, UriKind.Absolute, out var uri) || uri.Port == 0 ||
+            uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
+            throw new ArgumentException("Invalid endpoint. Expected host or host:port.");
+        return (uri.IdnHost, uri.Port < 0 ? 27015 : uri.Port);
+    }
+
+    internal static ushort[] EntityIds(JsonElement a) => a.TryGetProperty("id", out var id) ? [id.GetUInt16()]
+        : a.GetProperty("ids").EnumerateArray().Select(e => e.GetUInt16()).ToArray();
+
     private static void ValidateValue(JsonElement v, JsonElement spec, string key)
     {
         if (!spec.TryGetProperty("type", out var type)) return;
@@ -144,7 +173,8 @@ internal static class Catalog
             "boolean" => v.ValueKind is JsonValueKind.True or JsonValueKind.False,
             "string" => v.ValueKind == JsonValueKind.String &&
                 (spec.TryGetProperty("minLength", out var minLen) && minLen.GetInt32() == 0 || !string.IsNullOrWhiteSpace(v.GetString())),
-            "array" => v.ValueKind == JsonValueKind.Array && v.GetArrayLength() >= spec.GetProperty("minItems").GetInt32(),
+            "array" => v.ValueKind == JsonValueKind.Array && v.GetArrayLength() >= spec.GetProperty("minItems").GetInt32() &&
+                (!spec.TryGetProperty("maxItems", out var maxItems) || v.GetArrayLength() <= maxItems.GetInt32()),
             "object" => v.ValueKind == JsonValueKind.Object,
             "integer" => v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out _),
             "number" => v.ValueKind == JsonValueKind.Number && double.IsFinite(v.GetDouble()),
