@@ -20,7 +20,9 @@
     <RunArguments>exec --depsfile "$(GameDir)/Barotrauma.deps.json" --runtimeconfig "$(GameDir)/Barotrauma.runtimeconfig.json" "$(ArtifactsPath)/bin/Smoke/$(Configuration.ToLowerInvariant())/Smoke.dll"</RunArguments>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../HostProject/HostSource/LocalGame.cs;../SharedProject/SharedSource/Paths.cs;../SharedProject/SharedSource/Arguments.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../HostProject/HostSource/LocalGame.cs" Link="HostSource/LocalGame.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../SharedProject/SharedSource/Paths.cs" Link="SharedSource/Paths.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../SharedProject/SharedSource/Arguments.cs" Link="SharedSource/Arguments.cs" />
     <Reference Include="DedicatedServer" HintPath="$(GameReferenceDir)/DedicatedServer.dll" Aliases="server" Private="false" />
     <AssemblyMetadata Include="SdkHost" Value="$(NetCoreRoot)dotnet" />
     <ProjectReference Include="../ClientProject/$(NativePlatform)Client.csproj" ReferenceOutputAssembly="false" />

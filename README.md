@@ -135,8 +135,8 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | `bin/{Mac,Windows,Linux}/{Client,Server}/` | 各平台自动部署的原生插件产物（仅 `.dll` + `.deps.json`） |
 | `Source/ClientProject/` | 客户端工程（`MacClient` / `WindowsClient` / `LinuxClient`）与图形/输入/UI 源码 |
 | `Source/ServerProject/` | 服务端工程（`MacServer` / `WindowsServer` / `LinuxServer`）与 DedicatedServer 回合源码 |
-| `Source/SharedProject/` | 双端共享插件逻辑（HTTP 桥接、日志、检查、场景操控、暂停、遥测）及与 Host 共用的参数/路径/JSON 工具 |
-| `Source/HostProject/` | 跨平台 stdio Host（`Catalog.cs`、`GameHost.cs`、`LocalGame.cs`、`Program.cs`） |
+| `Source/SharedProject/` | 双端共享插件逻辑（HTTP 桥接、日志、检查、场景操控、暂停、遥测）及与 Host 共用的工具目录/参数/路径/JSON（`Catalog.cs`、`Arguments.cs`、`Paths.cs`、`WireJson.cs`） |
+| `Source/HostProject/` | 跨平台 stdio Host（`GameHost.cs`、`LocalGame.cs`、`Program.cs`） |
 | `Source/Solutions/` | `OSXSolution.slnf`、`WindowsSolution.slnf`、`LinuxSolution.slnf` |
 | `Source/Tests/` | `Smoke` 自动化集成测试与无头实机验证 |
 | `Source/obj/` | 集中构建中间产物（已纳入 `.gitignore`） |

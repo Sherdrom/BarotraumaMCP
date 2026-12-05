@@ -14,6 +14,7 @@ public sealed class Plugin : IBarotraumaPlugin
     internal readonly Telemetry Stats = new();
     internal readonly TestInput Input = new();
 #if CLIENT
+    private static readonly System.Reflection.FieldInfo WaitForKeyHit = AccessTools.Field(typeof(GameMain), "waitForKeyHit");
     private readonly UiTools ui = new();
     internal bool Driving => Time.Paused || Input.Active && Simulation.InWorld;
 #endif
@@ -93,7 +94,15 @@ public sealed class Plugin : IBarotraumaPlugin
     private static void OnDraw() { active?.bridge?.Draw(null); active?.Stats.Draw(); }
     private static void DrawFailed(Exception? __exception) { if (__exception != null) active?.bridge?.Draw(__exception); }
 #endif
-    private static void BeforeUpdate() => active?.Stats.BeginUpdate();
+    private static void BeforeUpdate()
+    {
+        active?.Stats.BeginUpdate();
+#if CLIENT
+        // Clear the native press-any-key gate once loading finishes so unattended cold launches enter the menu.
+        if (GameMain.Instance is { LoadingScreenOpen: true } && GameMain.TitleScreen is { LoadState: >= 100f, PlayingSplashScreen: false })
+            WaitForKeyHit.SetValue(null, false);
+#endif
+    }
     private static void OnUpdate()
     {
         if (active is not { } plugin) return;
@@ -112,7 +121,7 @@ public sealed class Plugin : IBarotraumaPlugin
     internal static bool AtMenu => GameMain.Server != null && Screen.Selected == GameMain.NetLobbyScreen && GameMain.GameSession?.IsRunning != true;
 #else
     internal static bool InRound => GameMain.GameSession?.IsRunning == true;
-    internal static bool AtMenu => Screen.Selected is MainMenuScreen && !InRound && GameMain.IsSingleplayer;
+    internal static bool AtMenu => Screen.Selected is MainMenuScreen && !InRound && GameMain.IsSingleplayer && GameMain.Instance?.LoadingScreenOpen != true;
 #endif
 
     private object Execute(string name, JsonElement a) => name switch

@@ -44,6 +44,46 @@ internal static class PhaseTwo
     private static string? suppliedPassword;
     private static void CapturePassword(string password) => suppliedPassword = password;
 
+    private static void DismissTitleGate(Assembly plugin, Func<string, object?, JsonElement> call)
+    {
+        var prevInstance = GameMain.Instance;
+        var prevTitle = GameMain.TitleScreen;
+        var waitField = AccessTools.Field(typeof(GameMain), "waitForKeyHit");
+        var openField = AccessTools.Field(typeof(GameMain), "loadingScreenOpen");
+        var beforeUpdate = AccessTools.Method(plugin.GetType("BarotraumaMCP.Plugin"), "BeforeUpdate");
+        bool prevWait = (bool)waitField.GetValue(null)!;
+        try
+        {
+            var game = Bare<GameMain>();
+            var title = Bare<LoadingScreen>();
+            var queueField = AccessTools.Field(typeof(LoadingScreen), "PendingSplashScreens");
+            var queue = Activator.CreateInstance(queueField.FieldType)!;
+            queueField.SetValue(title, queue);
+            openField.SetValue(game, true);
+            typeof(GameMain).GetProperty(nameof(GameMain.Instance))!.SetValue(null, game);
+            GameMain.TitleScreen = title;
+            waitField.SetValue(null, true);
+            title.LoadState = 90f;
+            beforeUpdate.Invoke(null, null);
+            Program.Check((bool)waitField.GetValue(null)! && !call("game_status", null).GetProperty("health").GetProperty("mainMenu").GetBoolean(),
+                "loading screen below 100% keeps waitForKeyHit and reports mainMenu=false");
+            var splashType = queueField.FieldType.GetGenericArguments()[0];
+            queueField.FieldType.GetMethod("Enqueue")!.Invoke(queue, [RuntimeHelpers.GetUninitializedObject(splashType)]);
+            title.LoadState = 100f;
+            beforeUpdate.Invoke(null, null);
+            Program.Check((bool)waitField.GetValue(null)!, "active splash screen keeps waitForKeyHit");
+            queueField.SetValue(title, Activator.CreateInstance(queueField.FieldType)!);
+            beforeUpdate.Invoke(null, null);
+            Program.Check(!(bool)waitField.GetValue(null)!, "completed loading screen clears waitForKeyHit automatically");
+        }
+        finally
+        {
+            waitField.SetValue(null, prevWait);
+            typeof(GameMain).GetProperty(nameof(GameMain.Instance))!.SetValue(null, prevInstance);
+            GameMain.TitleScreen = prevTitle;
+        }
+    }
+
     private static void ConnectFromMenu(Func<string, object?, JsonElement> call)
     {
         var fixture = new Harmony("smoke.mp.menu");
@@ -108,6 +148,7 @@ internal static class PhaseTwo
 
         if (full)
         {
+            DismissTitleGate(plugin, Call);
             ConnectFromMenu(Call);
             var weak = Buttons(Call, Fails, rpc, pump);
             for (int i = 0; weak.IsAlive && i < 10; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
