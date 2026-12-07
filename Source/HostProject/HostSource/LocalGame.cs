@@ -10,6 +10,7 @@ namespace BarotraumaMCP;
 internal sealed class LocalGame(bool server, string platform)
 {
     internal LocalGame(bool server) : this(server, OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "Mac" : "Linux") { }
+    internal string Platform => platform;
     internal string BinaryName => (server ? "DedicatedServer" : "Barotrauma") + (platform == "Windows" ? ".exe" : "");
     internal string PluginPath(string mod, string side) => Path.Combine(mod, "bin", platform, side, "BarotraumaMCP" + side + ".dll");
     internal string Dir
@@ -106,11 +107,12 @@ internal sealed class LocalGame(bool server, string platform)
         }
     }
 
-    internal async Task Launch()
+    internal async Task Launch(Action? beforeLaunch = null)
     {
         if (Pids().Length > 0) return;
         string exe = Path.Combine(Dir, BinaryName);
         if (!File.Exists(exe)) throw new FileNotFoundException("Missing game executable.", exe);
+        if (!server) beforeLaunch?.Invoke();
         if (platform == "Mac" && !server)
         {
             string app = Path.GetFullPath(Path.Combine(Dir, "../.."));
@@ -201,16 +203,21 @@ internal sealed class LocalGame(bool server, string platform)
         return files.Length == 1 ? files[0] : throw new ArgumentException("Specify project relative to the mod. Found " + (files.Length == 0 ? "no projects." : "multiple projects."));
     }
 
-    internal static Task<CommandResult> Build(string project, string configuration) =>
+    internal static Task<CommandResult> Build(string project, string configuration, string? receiptTargets = null) =>
         Run(Environment.ProcessPath ?? "dotnet", ["build", project, "--configuration", configuration, "-p:NuGetAudit=false", "--disable-build-servers", "-m:1", "--nologo"],
-            Path.GetDirectoryName(project)!, 120);
+            Path.GetDirectoryName(project)!, 120, receiptTargets);
 
-    internal sealed record CommandResult(int exitCode, long elapsedMs, string output, bool timedOut);
+    internal sealed record CommandResult(int exitCode, long elapsedMs, string output, bool timedOut)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? approval { get; init; }
+    }
 
-    private static async Task<CommandResult> Run(string exe, string[] arguments, string folder, int seconds)
+    private static async Task<CommandResult> Run(string exe, string[] arguments, string folder, int seconds, string? receiptTargets = null)
     {
         var info = new ProcessStartInfo(exe) { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true,
             RedirectStandardInput = true, UseShellExecute = false };
+        if (receiptTargets != null) info.Environment["AfterMicrosoftNETSdkTargets"] = receiptTargets;
         foreach (var arg in arguments) info.ArgumentList.Add(arg);
         var timer = Stopwatch.StartNew();
         using var p = Process.Start(info) ?? throw new InvalidOperationException("Failed to start " + exe);

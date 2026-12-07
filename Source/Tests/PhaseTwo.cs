@@ -177,6 +177,11 @@ internal static class PhaseTwo
         var actor = MakeActor();
         var health = actor.CharacterHealth;
         AccessTools.Field(typeof(Character), "controlled").SetValue(null, actor);
+        var single = Call("network_metrics", new { action = "start" });
+        Program.Check(single.GetProperty("active").GetBoolean() && single.GetProperty("role").ValueEquals("singleplayer") &&
+            single.GetProperty("transport").ValueKind == JsonValueKind.Null && single.GetProperty("clientCount").GetInt32() == 0,
+            "single-player window starts with unavailable transport");
+        Call("network_metrics", new { action = "stop" });
         var room = Bare<Hull>();
         AccessTools.Field(typeof(MapEntity), "rect").SetValue(room, new Rectangle(0, 100, 100, 100));
         AccessTools.Field(typeof(Hull), "ConnectedGaps").SetValue(room, new List<Gap>());
@@ -249,6 +254,7 @@ internal static class PhaseTwo
             tick();
             Program.Check(Call("combat_metrics", new { action = "read" }).GetProperty("active").GetBoolean(), "combat_metrics stays active on multiplayer client");
             Program.Check(!Call("combat_metrics", new { action = "stop" }).GetProperty("active").GetBoolean(), "combat_metrics stops cleanly on multiplayer client");
+            NetworkChecks.Client(Call, room, allEntities);
             // In headless Smoke, Bare<GameClient> has null networking internals; assert run_console_command reaches DebugConsole instead of hitting the 409 single-player gate.
             var mpConsole = rpc.Call("run_console_command", new { command = "mcp_mp_console_probe" });
             pump(mpConsole);
@@ -363,7 +369,8 @@ internal static class PhaseTwo
             Program.Check(!Sampling() && !actor.IsKeyDown(InputType.Aim) && !paused(game), "round end releases simulation, input and telemetry");
             RestoreMenu();
         }
-        // Second unload runs with pause, virtual input and combat hooks still active.
+        else Call("network_metrics", new { action = "start" });
+        // Second unload runs with pause, virtual input and both sampling windows active.
     }
 
     // Supply known before/after native state to the installed callbacks without starting physics or SDL.

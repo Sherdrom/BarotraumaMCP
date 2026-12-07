@@ -5,9 +5,19 @@ using System.Text.Json;
 
 namespace BarotraumaMCP;
 
-internal sealed class GameHost(bool server) : IDisposable
+internal sealed class GameHost : IDisposable
 {
-    private readonly LocalGame game = new(server);
+    private readonly bool server;
+    private readonly LocalGame game;
+    private readonly BuildTrust trust;
+
+    internal GameHost(bool server, UserConfirmation confirmation)
+    {
+        this.server = server;
+        game = new LocalGame(server);
+        trust = new BuildTrust(game, confirmation);
+    }
+
     private readonly HttpClient http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(120) };
 
@@ -39,7 +49,8 @@ internal sealed class GameHost(bool server) : IDisposable
     internal static async Task<object> DiffEntities(GameHost server, GameHost client, JsonElement args)
     {
         var ids = Catalog.EntityIds(args);
-        var query = new { ids = ids.Distinct().ToArray() };
+        string scope = args.Text("scope", "all");
+        object query = ids == null ? new { scope } : new { ids = ids.Distinct().ToArray() };
         async Task<Dictionary<ushort, JsonElement>> Snapshot(GameHost host, string side)
         {
             try
@@ -59,9 +70,11 @@ internal sealed class GameHost(bool server) : IDisposable
             throw new IOException(string.Join(" / ", both.Exception.InnerExceptions.Select(e => e.Message)));
         }
         var tolerance = args.TryGetProperty("position_tolerance", out var t) ? t.GetDouble() : 5;
-        var results = ids.Select(id =>
+        var (serverRows, clientRows) = (s.Result, c.Result);
+        var comparedIds = ids ?? serverRows.Keys.Union(clientRows.Keys).ToArray();
+        var compared = comparedIds.Select(id =>
         {
-            bool onServer = s.Result.TryGetValue(id, out var left), onClient = c.Result.TryGetValue(id, out var right);
+            bool onServer = serverRows.TryGetValue(id, out var left), onClient = clientRows.TryGetValue(id, out var right);
             string? missingOn = onServer ? (onClient ? null : "client") : (onClient ? "server" : "both");
             double? positionDelta = null;
             var diffs = new List<object>();
@@ -76,8 +89,25 @@ internal sealed class GameHost(bool server) : IDisposable
                 CompareFields("", left, right, diffs);
             }
             return new { id, inSync = missingOn == null && diffs.Count == 0, missingOn, positionDelta, diffs };
-        }).ToArray();
-        return Json(new { inSync = results.All(r => r.inSync), results });
+        });
+        if (ids != null)
+        {
+            var results = compared.ToArray();
+            return Json(new { inSync = results.All(r => r.inSync), results });
+        }
+
+        var desyncs = compared.Where(r => !r.inSync).ToArray();
+        int limit = args.Int("limit", 20, 1, 100);
+        var worst = desyncs.OrderByDescending(r => r.missingOn != null).ThenByDescending(r => r.diffs.Count)
+            .ThenByDescending(r => r.positionDelta).ThenBy(r => r.id).Take(limit).Select(r =>
+            {
+                var row = serverRows.TryGetValue(r.id, out var left) ? left : clientRows[r.id];
+                return new { r.id, type = row.GetProperty("type"), identifier = row.GetProperty("identifier"),
+                    r.inSync, r.missingOn, r.positionDelta, r.diffs };
+            });
+        return Json(new { inSync = desyncs.Length == 0, scope,
+            scanned = new { server = serverRows.Count, client = clientRows.Count, union = comparedIds.Length },
+            desyncCount = desyncs.Length, truncated = desyncs.Length > limit, results = worst });
     }
 
     private static void CompareFields(string field, JsonElement a, JsonElement b, List<object> diffs)
@@ -155,21 +185,21 @@ internal sealed class GameHost(bool server) : IDisposable
         }
     }
 
-    internal async Task<object> Call(string name, JsonElement a)
+    internal async Task<object> Call(string name, JsonElement a, CancellationToken token)
     {
         switch (name)
         {
             case "multiplayer": return await Multiplayer(a);
             case "game_status":
                 var pids = game.Pids();
-                try { return Json(new { running = pids.Length > 0, pids, online = true, health = await Request("health") }); }
+                try { return Json(new { running = pids.Length > 0, pids, online = true, buildApprovalForm = trust.SupportsPrompt, health = await Request("health") }); }
                 catch (Exception ex)
                 {
                     var (approvalStatus, reason) = game.DiagnoseOffline(pids.Length > 0, ex);
-                    return Json(new { running = pids.Length > 0, pids, online = false, approvalStatus, reason });
+                    return Json(new { running = pids.Length > 0, pids, online = false, buildApprovalForm = trust.SupportsPrompt, approvalStatus, reason });
                 }
             case "launch_game":
-                await game.Launch();
+                await game.Launch(trust.BeforeClientLaunch);
                 int wait = a.Int("wait_ready_seconds", 0, 0, 60);
                 return Json(new { launchRequested = true, health = wait == 0 ? (JsonElement?)null : await WaitReady(wait) });
             case "stop_game":
@@ -177,9 +207,10 @@ internal sealed class GameHost(bool server) : IDisposable
                 return Json(new { running = false });
             case "read_crash_logs": return Json(game.Crash(a));
             case "build_mod":
-                var build = await LocalGame.Build(game.Project(game.ModDir(a.Text("mod")), a), a.Text("configuration", "Debug"));
+                string folder = game.ModDir(a.Text("mod"));
+                var build = await trust.Build(folder, game.Project(folder, a), a.Text("configuration", "Debug"), token);
                 return Json(build, build.exitCode != 0 || build.timedOut);
-            case "reload_mod": return await Reload(a);
+            case "reload_mod": return await Reload(a, token);
             case "interact_ui":
                 var ui = await Request(name, a);
                 return Json(ui, ui.TryGetProperty("error", out _));
@@ -239,7 +270,7 @@ internal sealed class GameHost(bool server) : IDisposable
         }
     }
 
-    private async Task<object> Reload(JsonElement a)
+    private async Task<object> Reload(JsonElement a, CancellationToken token)
     {
         string mod = a.Text("mod"), folder = game.ModDir(mod);
         if (mod.Equals("BarotraumaMCP", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Cannot reload BarotraumaMCP itself.");
@@ -267,8 +298,8 @@ internal sealed class GameHost(bool server) : IDisposable
             if (project != null)
             {
                 string? buildError = null;
-                try { build = await LocalGame.Build(project, "Debug"); }
-                catch (Exception ex) { buildError = ex.Message; }
+                try { build = await trust.Build(folder, project, "Debug", token); }
+                catch (Exception ex) when (!token.IsCancellationRequested) { buildError = ex.Message; }
                 if (buildError != null || build is { exitCode: not 0 } or { timedOut: true })
                 {
                     try { return Json(new { build, buildError, restored = await Request("plugin_load", args) }, true); }
@@ -277,15 +308,18 @@ internal sealed class GameHost(bool server) : IDisposable
             }
             return Json(new { unloaded, build, loaded = await Request("plugin_load", args), restarted = false });
         }
-        catch (Exception ex) when (allowRestart &&
-            (ex is IOException or OperationCanceledException || ex is HttpRequestException { StatusCode: >= HttpStatusCode.InternalServerError }))
+        catch (Exception ex) when (allowRestart && !token.IsCancellationRequested &&
+            (ex is IOException or OperationCanceledException || ex is HttpRequestException { StatusCode: >= HttpStatusCode.InternalServerError } ||
+             (!server && ex is HttpRequestException { StatusCode: HttpStatusCode.Conflict } &&
+              ex.Message.Contains("Confirm the updated plugin", StringComparison.Ordinal) &&
+              trust.HasPendingBuild(folder))))
         {
             // Recheck the process identity before acting on a different or stale loopback service.
             var current = game.Pids();
             if (current.Any(pid => pid != originalPid)) throw new InvalidOperationException("The client process changed during reload.", ex);
             if (current.Length > 0) await Stop();
-            try { if (project != null && build == null) build = await LocalGame.Build(project, "Debug"); }
-            finally { await game.Launch(); }
+            try { if (project != null && build == null) build = await trust.Build(folder, project, "Debug", token); }
+            finally { await game.Launch(trust.BeforeClientLaunch); }
             var ready = await WaitReady(60, mainMenu: true);
             var after = await Request("list_mods", new { });
             bool loaded = after.GetProperty("plugins").EnumerateArray().Any(p => p.GetProperty("path").GetString() == folder);

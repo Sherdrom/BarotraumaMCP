@@ -19,6 +19,7 @@ internal sealed class Telemetry
         [typeof(Character), typeof(Vector2), typeof(Attack), typeof(Vector2), typeof(float), typeof(bool)]);
 
     private long updateStart;
+    internal long UpdateStart => updateStart;
     private double lastUpdate, maxUpdate;
     private GameSession? session;
     private Harmony? hooks;
@@ -26,6 +27,10 @@ internal sealed class Telemetry
     private double vitality, structure, frameSeconds, minFps, windowMax;
     private int[] baseline = GcCounts(), collections = [0, 0, 0];
     private readonly Queue<object> events = new();
+    internal event Action<long, double>? UpdateSample;
+#if CLIENT
+    internal event Action<double>? DrawSample;
+#endif
 
     private static int[] GcCounts() => [GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)];
     internal void BeginUpdate() => updateStart = Stopwatch.GetTimestamp();
@@ -33,16 +38,20 @@ internal sealed class Telemetry
     {
         if (updateStart == 0) return;
         lastUpdate = Stopwatch.GetElapsedTime(updateStart).TotalMilliseconds;
-        updateStart = 0;
         maxUpdate = Math.Max(maxUpdate, lastUpdate);
-        if (hooks != null) windowMax = Math.Max(windowMax, lastUpdate);
+        UpdateSample?.Invoke(updateStart, lastUpdate);
+        updateStart = 0;
     }
 
+    private void CombatUpdate(long _, double ms) => windowMax = Math.Max(windowMax, ms);
 #if CLIENT
     internal void Draw()
     {
-        if (hooks == null || GameMain.PerformanceCounter?.CurrentFramesPerSecond is not > 0) return;
-        double fps = GameMain.PerformanceCounter.CurrentFramesPerSecond;
+        if (DrawSample is { } sample && GameMain.PerformanceCounter?.CurrentFramesPerSecond is double fps && fps > 0) sample(fps);
+    }
+
+    private void CombatDraw(double fps)
+    {
         frameSeconds += 1 / fps;
         minFps = frameCount++ == 0 ? fps : Math.Min(fps, minFps);
     }
@@ -73,6 +82,10 @@ internal sealed class Telemetry
             {
                 Reset();
                 hooks = harmony;
+                UpdateSample += CombatUpdate;
+#if CLIENT
+                DrawSample += CombatDraw;
+#endif
                 session = GameMain.GameSession;
                 try
                 {
@@ -106,6 +119,10 @@ internal sealed class Telemetry
     internal void Stop()
     {
         if (hooks == null) return;
+        UpdateSample -= CombatUpdate;
+#if CLIENT
+        DrawSample -= CombatDraw;
+#endif
         collections = Delta();
         hooks.Unpatch(Fire, AccessTools.Method(typeof(Telemetry), nameof(Shot)));
         hooks.Unpatch(CharacterAttack, HarmonyPatchType.All, hooks.Id);

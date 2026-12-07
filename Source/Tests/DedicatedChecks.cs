@@ -138,9 +138,16 @@ internal static class DedicatedChecks
             using Barotrauma.Plugins;
             public sealed class DamageFixture : IBarotraumaPlugin
             {
+                private static System.Threading.Timer retainedTimer;
+                private static void RetainedCallback(object state)
+                {
+                    if (System.IO.File.Exists("release-fixture-timer")) System.Threading.Interlocked.Exchange(ref retainedTimer, null)?.Dispose();
+                }
                 public void Init()
                 {
                     var console = PluginServiceProvider.GetService<IDebugConsole>();
+                    console.RegisterCommand("smokeholdtimer", "Keep a timer alive across native unload.", CommandFlags.None, args =>
+                        retainedTimer = new System.Threading.Timer(RetainedCallback, null, 40, 40));
                     console.RegisterCommand("smokeai", "Read fixture NPC AI state.", CommandFlags.None, args =>
                         console.AddWarning("AI enabled=" + ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).AIController.Enabled));
                     console.RegisterCommand("smokescene", "Read the loaded level and a main submarine hull.", CommandFlags.None, args =>
@@ -200,6 +207,36 @@ internal static class DedicatedChecks
             Program.Check(logs.ToString().Contains("dummy-v1") && logs.ToString().Contains("Starting the server"), "dedicated startup log backfill");
             var mods = await rpc.Value("list_mods", server);
             Program.Check(mods.ToString().Contains("BarotraumaMCPServer"), "dedicated enabled plugin registry");
+            var survivors = await rpc.Value("diagnose_unload", server);
+            Program.Check(mods.GetProperty("unloadingContexts").GetArrayLength() == 0 &&
+                survivors.GetProperty("contexts").GetArrayLength() == 0 && survivors.GetProperty("gcForced").GetBoolean() &&
+                survivors.GetProperty("pid").GetInt32() == status.GetProperty("health").GetProperty("pid").GetInt32(),
+                "live DedicatedServer lists and diagnoses unloading contexts in its own PID");
+            var preflight = await rpc.Value("diagnose_unload", new { target = "server", mod = "dummy", force_gc = false });
+            var loaded = preflight.GetProperty("contexts").EnumerateArray().Single();
+            Program.Check(loaded.GetProperty("state").ValueEquals("loaded") && !preflight.GetProperty("gcForced").GetBoolean() &&
+                UnloadChecks.Has(loaded, "native", "Barotrauma.", "Dummy.Tick") &&
+                UnloadChecks.Has(loaded, "console", "DebugConsole.Commands[", "DamageFixture"),
+                "live DedicatedServer preflight identifies native hooks and wrapped console command callbacks");
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+            await rpc.Value("run_console_command", new { target = "server", command = "smokeholdtimer" });
+            using var leak = await http.PostAsJsonAsync($"http://127.0.0.1:{port}/tools/plugin_unload", new { mod = "Dummy" });
+            var failure = await leak.Content.ReadFromJsonAsync<JsonElement>();
+            Program.Check(leak.StatusCode == HttpStatusCode.ServiceUnavailable && !failure.GetProperty("contextCollected").GetBoolean() &&
+                UnloadChecks.Has(failure.GetProperty("diagnostics").GetProperty("contexts")[0], "dotnet", "TimerQueue", "DamageFixture.RetainedCallback"),
+                "live plugin_unload returns 503 and the retaining timer callback");
+            var zombie = (await rpc.Value("list_mods", server)).GetProperty("unloadingContexts").EnumerateArray().Single();
+            Program.Check(zombie.GetProperty("trackedByLoader").GetBoolean() && zombie.GetProperty("assemblies")[0].ValueEquals("Dummy"),
+                "live DedicatedServer lists the detached fixture by assembly");
+            File.WriteAllText(Path.Combine(dir, "release-fixture-timer"), "");
+            var clock = Stopwatch.StartNew();
+            do
+            {
+                await Task.Delay(50);
+                survivors = await rpc.Value("diagnose_unload", server);
+            } while (survivors.GetProperty("contexts").GetArrayLength() > 0 && clock.Elapsed.TotalSeconds < 5);
+            Program.Check(survivors.GetProperty("contexts").GetArrayLength() == 0, "live DedicatedServer collects the released fixture");
+            await rpc.Value("plugin_load", new { target = "server", mod = "Dummy" });
             string source = Path.Combine(dummy, "Dummy.cs");
             File.WriteAllText(source, File.ReadAllText(source).Replace("v1", "v2"));
             var reload = await rpc.Value("reload_mod", new { target = "server", mod = "Dummy" });
@@ -210,7 +247,6 @@ internal static class DedicatedChecks
             await rpc.Fails("interact_ui", new { action = "click", target = "server", nodeId = 1 }, "409");
             await rpc.Fails("interact_ui", new { action = "set_text", target = "server", nodeId = 1, text = "127.0.0.1" }, "409");
             await rpc.Fails("control_character", new { target = "server", action = "clear" }, "running server round");
-            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await http.PostAsync($"http://127.0.0.1:{port}/tools/capture_screenshot", new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
             Program.Check(response.StatusCode == HttpStatusCode.Conflict, "dedicated native HTTP rejects screenshot without waiting for a frame");
             foreach (string action in new[] { "connect", "disconnect" })
@@ -279,13 +315,50 @@ internal static class DedicatedChecks
             healthNow.GetProperty("localCharacterId").ValueKind == JsonValueKind.Null && healthNow.GetProperty("clientCount").GetInt32() == 0 &&
             clients.GetProperty("count").GetInt32() == 0 && clients.GetProperty("clients").GetArrayLength() == 0,
             "live dedicated round reports multiplayer health and actual empty roster");
-        async Task<JsonElement> Snapshot(params int[] ids)
+        Task<JsonElement> Metrics(string action, bool reset = false, int limit = 20) =>
+            rpc.Value("network_metrics", new { target = "server", action, reset, limit });
+        async Task<string[]> NetworkHooks()
         {
-            using var reply = await http.PostAsJsonAsync($"http://127.0.0.1:{port}/tools/diff_entity", new { ids });
+            var methods = await rpc.Value("list_harmony_patches", new { target = "server", limit = 200 });
+            return methods.EnumerateArray().Where(m => m.GetProperty("patches").GetArrayLength() != 0)
+                .Select(m => m.GetProperty("method").GetString()!).Where(m => m.Contains("EntityEventManager") ||
+                    m.Contains("NetPeer.") || m.Contains("NetReliableSenderChannel.")).Order().ToArray();
+        }
+        var initialHooks = await NetworkHooks();
+        async Task<JsonElement> Snapshots(object query)
+        {
+            using var reply = await http.PostAsJsonAsync($"http://127.0.0.1:{port}/tools/diff_entity", query);
             reply.EnsureSuccessStatusCode();
             return await reply.Content.ReadFromJsonAsync<JsonElement>();
         }
+        Task<JsonElement> Snapshot(params int[] ids) => Snapshots(new { ids });
         var paused = await rpc.Value("pause_game", new { target = "server", paused = true });
+        Task<JsonElement> Profile(string action) => rpc.Value("profile_runtime", new { target = "server", action });
+        async Task<string[]> Patches()
+        {
+            var list = await rpc.Value("list_harmony_patches", new { target = "server", limit = 200 });
+            return list.EnumerateArray().Where(m => m.GetProperty("patches").GetArrayLength() > 0)
+                .Select(m => m.GetRawText()).Order(StringComparer.Ordinal).ToArray();
+        }
+        var beforeProfile = await Patches();
+        await Profile("start");
+        await rpc.Value("step_frames", new { target = "server", frames = 5 });
+        var runtime = await Profile("read");
+        var phases = runtime.GetProperty("phases").EnumerateArray().ToArray();
+        double updateMs = runtime.GetProperty("totalUpdateMs").GetDouble();
+        Program.Check(runtime.GetProperty("active").GetBoolean() && runtime.GetProperty("updates").GetInt64() >= 5 &&
+            runtime.GetProperty("allocatedBytesDelta").GetInt64() > 0 && updateMs >= runtime.GetProperty("maxUpdateMs").GetDouble() &&
+            runtime.GetProperty("maxUpdateMs").GetDouble() > 0 && !runtime.TryGetProperty("averageFps", out _) &&
+            new[] { "Character.UpdateAll", "MapEntity.UpdateAll", "World.Step", "GameServer.Update" }.All(name => phases.Any(p =>
+                p.GetProperty("name").ValueEquals(name) && p.GetProperty("calls").GetInt64() >= 5 && p.GetProperty("p95Ms").GetDouble() > 0 &&
+                Math.Abs(p.GetProperty("sharePercent").GetDouble() - 100 * p.GetProperty("totalMs").GetDouble() / updateMs) < 0.0001)),
+            "dedicated profiler measures five world steps, network, real update shares and allocation delta");
+        Program.Check(!(await Profile("stop")).GetProperty("active").GetBoolean() && (await Patches()).SequenceEqual(beforeProfile),
+            "dedicated stop restores the complete original patch set");
+        var window = await Metrics("start");
+        Program.Check(window.GetProperty("active").GetBoolean() && window.GetProperty("role").ValueEquals("server") &&
+            window.GetProperty("clientCount").GetInt32() == 0 && window.GetProperty("transport").ValueKind == JsonValueKind.Null &&
+            (await NetworkHooks()).Any(m => m.Contains("ServerEntityEventManager.Void CreateEvent")), "dedicated starts network sampling with native hooks and no connected transport");
         var hulls = await rpc.Value("inspect_entity", new { target = "server", query = "hull", limit = 20 });
         var rooms = hulls.EnumerateArray().Where(e => e.GetProperty("type").ValueEquals("Hull")).ToArray();
         var pos = rooms[0].GetProperty("position");
@@ -344,6 +417,33 @@ internal static class DedicatedChecks
             snapshots[1].GetProperty("container").GetInt32() == boxId && snapshots[2].GetProperty("heldItems")[0].GetInt32() == handItemId &&
             !snapshots[2].GetProperty("unconscious").GetBoolean() && snapshots[3].GetProperty("oxygen").GetDouble() >= 0 &&
             snapshots[3].GetProperty("water").GetDouble() >= 0, "live dedicated network stats and item, character and hull sync snapshots");
+        foreach (var (scope, type, id) in new[] { ("items", "Item", boxId), ("characters", snapshots[2].GetProperty("type").GetString()!, characterId),
+            ("hulls", "Hull", hullId) })
+        {
+            var scanned = (await Snapshots(new { scope, limit = 1 })).EnumerateArray().ToArray();
+            Program.Check(scanned.Any(r => r.GetProperty("id").GetInt32() == id) &&
+                scanned.All(r => scope == "characters" ? r.TryGetProperty("afflictions", out _) : r.GetProperty("type").ValueEquals(type)),
+                "dedicated scans native " + scope + " before the Host result limit");
+        }
+        var all = (await Snapshots(new { })).EnumerateArray().ToArray();
+        Program.Check(snapshots.EnumerateArray().All(row => all.Any(e => e.GetRawText() == row.GetRawText())), "all-scope and id snapshots use the same native fields");
+        window = await Metrics("read");
+        var top = window.GetProperty("topEvents").EnumerateArray().ToArray();
+        Program.Check(window.GetProperty("createdEvents").GetInt64() > 0 && window.GetProperty("elapsedMs").GetInt64() > 0 &&
+            window.GetProperty("sentEvents").GetInt64() == 0 && window.GetProperty("receivedEvents").GetInt64() == 0 &&
+            window.GetProperty("peakBufferedEvents").GetInt32() >= window.GetProperty("bufferedEvents").GetInt32() &&
+            top.Any(e => e.GetProperty("entityType").GetString()!.Length > 0 && e.GetProperty("identifier").GetString()!.Length > 0 &&
+                e.GetProperty("eventType").GetString()!.Length > 0 && e.GetProperty("count").GetInt64() > 0), "dedicated counts real queued entity events during spawning and inventory changes");
+        var limited = await Metrics("read", limit: 1);
+        Program.Check(limited.GetProperty("topEvents").GetArrayLength() == 1 &&
+            limited.GetProperty("truncated").GetBoolean() == (top.Length > 1), "dedicated limits event ranking");
+        window = await Metrics("read", reset: true);
+        Program.Check(window.GetProperty("active").GetBoolean() && window.GetProperty("createdEvents").GetInt64() == 0 &&
+            window.GetProperty("topEvents").GetArrayLength() == 0 && !window.GetProperty("truncated").GetBoolean(), "dedicated reset atomically clears event counts and ranking");
+        window = await Metrics("stop");
+        var frozen = await Metrics("read");
+        Program.Check(!window.GetProperty("active").GetBoolean() && window.GetProperty("elapsedMs").GetInt64() == frozen.GetProperty("elapsedMs").GetInt64() &&
+            (await NetworkHooks()).SequenceEqual(initialHooks), "dedicated stop freezes window and restores original Harmony hooks");
         var invItem = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", characterId });
         int invItemId = invItem.GetProperty("id").GetInt32();
         var floorItem = await rpc.Value("spawn_item", new { target = "server", identifier = "batterycell", characterId, placement = "world" });
@@ -463,8 +563,14 @@ internal static class DedicatedChecks
         await Task.Delay(150);
         await rpc.Fails("inspect_entity", new { target = "server", id = cellId }, "404");
         await rpc.Fails("inspect_entity", new { target = "server", id = characterId }, "404");
+        await Metrics("start");
+        await Profile("start");
         await rpc.Value("end_round", server);
         await WaitForRound(false);
+        Program.Check(!(await Metrics("read")).GetProperty("active").GetBoolean() && (await NetworkHooks()).SequenceEqual(initialHooks),
+            "dedicated round end releases active network hooks");
+        Program.Check(!(await Profile("read")).GetProperty("active").GetBoolean() && (await Patches()).SequenceEqual(beforeProfile),
+            "dedicated round end releases active profiler and preserves original patches");
         await rpc.Value("start_sub_test", new { target = "server", mode = "mission", level_seed = "MCP-mission" });
         await WaitForRound(true);
         Program.Check((await Probe("smokescene", "scene ")).StartsWith("scene CoOpMode MCP-mission "), "dedicated mission mode loads its own requested seed");

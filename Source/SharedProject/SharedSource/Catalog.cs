@@ -53,8 +53,13 @@ internal static class Catalog
     private static readonly object Crop = Schema(new { x = Index, y = Index, width = Index, height = Index });
 
     private static readonly object SyncIds = new { type = "array", items = Id, minItems = 1, maxItems = 20 };
-    private static readonly object Tolerance = new { type = "number", minimum = 0, maximum = 1000 };
+    private static readonly object Tolerance = new { type = "number", minimum = 0, maximum = 1000, @default = 5 };
+    private static readonly object ScanScope = new { type = "string", @enum = new[] { "all", "characters", "items", "hulls" }, @default = "all" };
+    private static readonly object ScanLimit = new { type = "integer", minimum = 1, maximum = 100, @default = 20 };
     private static readonly object ConnectWait = Int(0, 30);
+    private static readonly object MetricsLimit = new { type = "integer", minimum = 1, maximum = 50, @default = 20 };
+    private static readonly object MaxMethods = new { type = "integer", minimum = 1, maximum = 64, @default = 32 };
+    private static readonly object IncludePhases = new { type = "boolean", @default = true };
 
     internal static readonly JsonElement[] Tools =
     [
@@ -62,9 +67,10 @@ internal static class Catalog
             new { action = Choice("connect", "disconnect", "clients"), endpoint = Text, name = Text, password = AnyText, wait_connected_seconds = ConnectWait }, ["action"],
             [Schema(new { action = Choice("connect"), endpoint = Text, name = Text, password = AnyText, wait_connected_seconds = ConnectWait }, "action"),
              Schema(new { action = Choice("disconnect", "clients") }, "action")])),
-        Describe("diff_entity", "Compare server and client snapshots of one id or up to 20 ids. World position tolerance defaults to 5.", Forms(
-            new { id = Id, ids = SyncIds, position_tolerance = Tolerance }, [],
-            [Schema(new { id = Id, position_tolerance = Tolerance }, "id"), Schema(new { ids = SyncIds, position_tolerance = Tolerance }, "ids")])),
+        Describe("diff_entity", "Compare server and client snapshots of one id or up to 20 ids, or scan a scope for the most severe desyncs (default all, limit 20). World position tolerance defaults to 5.", Forms(
+            new { id = Id, ids = SyncIds, scope = ScanScope, limit = ScanLimit, position_tolerance = Tolerance }, [],
+            [Schema(new { id = Id, position_tolerance = Tolerance }, "id"), Schema(new { ids = SyncIds, position_tolerance = Tolerance }, "ids"),
+             Schema(new { scope = ScanScope, limit = ScanLimit, position_tolerance = Tolerance })])),
         Tool("game_status", "Check the selected process and plugin health, screen, round, multiplayer connection, client count and unread console count.", new { }),
         Tool("launch_game", "Launch the local client or dedicated server. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
         Tool("stop_game", "Request normal application termination and confirm exit.", new { }),
@@ -72,7 +78,8 @@ internal static class Catalog
         Tool("build_mod", "Build a .csproj, .sln or .slnf in a trusted LocalMods folder. Without project, exactly one .csproj is required.", new { mod = Text, project = Text, configuration = Choice("Debug", "Release") }, "mod"),
         Tool("reload_mod", "At the client menu or server lobby unload the plugin, build (default true) and load again. Ending rounds and cold restart are opt-in.", new { mod = Text, build = Bool, project = Text, end_round_first = Bool, fallback_restart = Bool }, "mod"),
         Tool("get_console_logs", "Read console entries after since. Warnings and errors have independent retention from info. query matches text case-insensitively. Continue with the returned seq.", new { since = new { type = "integer", minimum = 0 }, level = Choice("all", "warning", "error"), query = Text, limit = Int(1, 200) }),
-        Tool("list_mods", "List enabled packages in load order and native C# plugins.", new { }),
+        Tool("list_mods", "List enabled packages in load order, native C# plugins and surviving unloading contexts.", new { }),
+        Tool("diagnose_unload", "Inspect retention paths for unloading contexts. Supply a package, directory or assembly name to include loaded plugins. force_gc defaults to true.", new { mod = Text, force_gc = new { type = "boolean", @default = true } }),
         Tool("list_harmony_patches", "Find patched methods, owners and execution ordering.", new { conflicts_only = Bool, query = Text, limit = Int(1, 200) }),
         Tool("inspect_prefab", "Inspect the effective prefab by ID or substring.", new { category = Choice("item", "character", "affliction", "talent", "structure", "job", "submarine", "event"), identifier = Text, include_xml = Bool, limit = Int(1, 50) }, "category", "identifier"),
         Tool("inspect_entity", "Inspect an Item, Character or Hull. Supply id or query. Full detail adds health, inventory, wiring or hull hazards.", new { id = Id, query = Text, detail = Choice("summary", "full"), limit = Int(1, 20) }),
@@ -110,6 +117,12 @@ internal static class Catalog
              Schema(new { action = Choice("reload", "clear"), characterId = Id }, "action")],
             ["aim", "targetEntityId"], ["duration_ms", "shots"], ["slot", "itemId"])),
         Tool("get_perf_stats", "Read update timings, entity counts and GC statistics. Multiplayer includes native network stats. Clients also report render FPS and particles.", new { }),
+        Tool("network_metrics", "Start, read or stop network sampling in a round. Reset clears the window. Counts accepted entity events, sends (including repeats) and receives. Transport values are null when unavailable.", new { action = Choice("start", "read", "stop"), reset = Bool,
+            limit = MetricsLimit }, "action"),
+        Describe("profile_runtime", "Time round updates, core phases and whole patched methods (including their patches). Owner is a case-insensitive substring. P95 uses the latest 128 calls. Stop before changing sampling options. Reset starts an empty window.", Forms(
+            new { action = Choice("start", "read", "stop"), reset = Bool, owner = Text, include_phases = IncludePhases, max_methods = MaxMethods, limit = MetricsLimit }, ["action"],
+            [Schema(new { action = Choice("start"), reset = Bool, owner = Text, include_phases = IncludePhases, max_methods = MaxMethods, limit = MetricsLimit }, "action"),
+             Schema(new { action = Choice("read", "stop"), reset = Bool, limit = MetricsLimit }, "action")])),
         Tool("combat_metrics", "Start, read or stop combat and performance sampling. Reset clears the window.", new { action = Choice("start", "read", "stop"), reset = Bool }, "action"),
         Tool("start_sub_test", "Start a round on Dugong or a named submarine with an optional level seed. Client: test (default) or sandbox. Server: sandbox (default) or mission.", new { submarine = Text, mode = Choice("test", "sandbox", "mission"), level_seed = Text }),
         Tool("end_round", "Return to the server lobby or client main menu. The client uses its native campaign save path.", new { }),
@@ -172,8 +185,8 @@ internal static class Catalog
         return (uri.IdnHost, uri.Port < 0 ? 27015 : uri.Port);
     }
 
-    internal static ushort[] EntityIds(JsonElement a) => a.TryGetProperty("id", out var id) ? [id.GetUInt16()]
-        : a.GetProperty("ids").EnumerateArray().Select(e => e.GetUInt16()).ToArray();
+    internal static ushort[]? EntityIds(JsonElement a) => a.TryGetProperty("id", out var id) ? [id.GetUInt16()]
+        : a.TryGetProperty("ids", out var ids) ? ids.EnumerateArray().Select(e => e.GetUInt16()).ToArray() : null;
 
     private static void ValidateValue(JsonElement v, JsonElement spec, string key)
     {

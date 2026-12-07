@@ -27,7 +27,15 @@
 2. 启动 Barotrauma，在主菜单 **模组 (Mods)** 中勾选 **BarotraumaMCP** 并应用。
 3. 首次加载客户端原生 C# 插件时，按游戏弹窗点击**允许 / 确认**完成授权。
 
-> **关于客户端 DLL 授权与高频开发提示**：Barotrauma 1.15 客户端会对未签名的原生 C# 插件按 MD5 弹出信任确认（记录于 `Data/approvedassemblies.xml`），MCP 不会绕过或代点该安全弹窗。日常高频修改目标 Mod 的 C# 逻辑/数值/伤害/AI 时，推荐直接用 **`target: "server"`（无头 `DedicatedServer`）** 跑 `reload_mod` 与测试回合（零弹窗、秒级启停），最后再切图形客户端集中做画面/UI 验收。
+远程开发时，先调用 `game_status`。返回的 `buildApprovalForm: true` 表示本次连接支持远程确认。随后调用 `build_mod`。当本机 SDK 编译的 DLL 与模组清单中当前平台的部署文件吻合且内容发生变化，Host 会在会话里列出项目、DLL 路径和 SHA-256。你可以选择：
+
+- **仅信任本次构建**。下次 DLL 内容变化时重新询问。
+- **信任此项目后续构建的下列 DLL**。同一构建项目再次产出这些 DLL 时自动续批。新增 DLL 路径或改用另一个构建项目时重新询问。
+- **拒绝或取消**。Host 不登记这次授权。两分钟内没有回应也按取消处理。
+
+授权后，通过 `launch_game` 冷启动图形客户端，Host 会重新核对文件并合并到游戏的 `Data/approvedassemblies.xml`。已经打开游戏时，先使用 `stop_game`。`reload_mod` 的客户端构建走同一确认流程，允许 `fallback_restart: true` 时可以冷启应用已确认的构建。直接从 Steam 启动、客户端不支持表单、外部编译或 DLL 与编译记录不符时，使用游戏原有的确认流程。
+
+Host 在本机游戏目录的 `Data/barotraumamcp-build-trust.xml` 保存项目授权和等待冷启动的构建哈希。关闭 Host 后移除对应的 `Assembly` 条目即可撤销后续自动续批。游戏已经批准的具体版本由游戏自己的信任记录管理。
 
 ### 2. 配置 AI 客户端（MCP）
 
@@ -145,7 +153,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 ## 双端路由说明
 
-32 个工具中，30 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 在 Host 本地执行，`diff_entity` 同时读取两端，这两个工具均不接受 `target`。
+35 个工具中，33 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 在 Host 本地执行，`diff_entity` 同时读取两端，这两个工具均不接受 `target`。
 
 - `target: "client"`：操作本地图形客户端（MCP 端口 `27095`）。
 - `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 3 个工具（`capture_screenshot`、`inspect_ui`、`interact_ui`）会直接返回 `409`。
@@ -153,7 +161,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 
 ---
 
-## 工具一览（共 32 个）
+## 工具一览（共 35 个）
 
 ### 进程、构建与热重载
 
@@ -165,7 +173,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | `read_crash_logs` | 读取最新的客户端 `crashreport*.log` 或服务端 `servercrashreport*.log`（按修改时间倒序）。`limit` 默认 `3`，`max_chars` 默认 `12000` |
 | `build_mod` | 省略 `project` 时自动查找 `LocalMods/<mod>` 内唯一的 `.csproj`。显式 `project` 接受 Mod 内的 `.csproj`、`.sln` 或 `.slnf` 相对路径，拒绝越界和符号链接。`configuration` 支持 `Debug`/`Release`，限时 120 秒 |
 | `reload_mod` | 在客户端主菜单或服务端大厅完成 `卸载 → 校验 GC 回收 → 构建 → 重载初始化`；`build` 默认 `true`，`end_round_first` 与 `fallback_restart` 默认 `false` |
-| `plugin_unload` | 在主菜单/大厅卸载指定已启用原生插件并校验 `AssemblyLoadContext` 回收（禁止卸载 `BarotraumaMCP` 自身） |
+| `plugin_unload` | 在主菜单/大厅卸载指定已启用原生插件并在两次阻塞压缩全代 GC 间等待终结器以校验 `AssemblyLoadContext` 回收（禁止卸载 `BarotraumaMCP` 自身）；若仍未回收则返回 503 并附带本次 ALC 的保留源诊断 |
 | `plugin_load` | 在主菜单/大厅加载并完成指定已启用原生插件初始化，附带本次控制台诊断日志 |
 
 ### 诊断、检查与属性调试
@@ -173,11 +181,12 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | 工具 | 说明 |
 | --- | --- |
 | `get_console_logs` | 保留最近 512 条全量日志，另存最近 256 条警告和错误。`level` 可选 `all`、`warning`、`error`，`query` 按非空子串匹配文本，忽略大小写。`limit` 默认 100。用返回的 `seq` 作下一页 `since`，`more` 表示仍有匹配项，`truncated` 表示该级别在游标之后已有日志被淘汰 |
-| `list_mods` | 列出已启用内容包加载顺序、路径、核心标记，以及当前已加载原生 C# 插件和可卸载状态 |
+| `list_mods` | 列出已启用内容包加载顺序、路径、核心标记，已加载原生 C# 插件及可卸载状态，以及当前仍存活的残留卸载上下文 `unloadingContexts` |
+| `diagnose_unload` | 扫描残留卸载上下文（`unloading`）或指定已加载插件（`loaded`）的常见强引用保留源：Harmony 补丁、原生 `PluginLoader`/`PluginData` 钩子、`DebugConsole.Commands`、游戏核心静态字段/事件、`AppDomain`/`TimerQueue` 与 `System.Text.Json` 反射缓存。支持 `mod`（按包名/目录名/程序集名匹配）与 `force_gc`（默认 `true`），扫描本身不保留强引用 |
 | `list_harmony_patches` | 按 `query`（方法签名或 Owner）查询 Harmony 补丁，逐条返回 `kind`/`owner`/`priority`/`before`/`after`；传 `conflicts_only: true` 仅筛选 ≥2 个不同 Owner 的冲突方法 |
 | `inspect_prefab` | 按 `identifier` 查询 `item`、`character`、`affliction`、`talent`、`structure`、`job`、`submarine` 或 `event`，精确匹配优先。潜艇按名称检索。`overrides` 按生效优先级列出声明的包和路径，单一声明返回空数组。`include_xml: true` 附加最多 4000 字符的 `xml` 和 `xmlTruncated`，潜艇的 `xml` 为 `null` |
 | `inspect_entity` | 按 `id` 或 `query` 查询实体。`detail` 默认 `summary`，保留原有字段。`full` 在 `details` 中补充角色生命体征、按强度降序的伤病、手持物、背包和穿戴槽（最多 64 项）及 AI 目标，或物品接线板端口、接收端和最近信号（未收发为 `null`），或舱室火源位置与大小（最多 16 个）、开口数与致命压力 |
-| `diff_entity` | 并发比对两端的物品、角色或舱室。传 `id` 或 1–20 个 `ids`，ID 范围 0–65535。`position_tolerance` 默认 5，范围 0–1000，等于阈值时视为一致。其余数值的绝对容差为 0.001。结果含总体及逐实体的 `inSync`、缺失端 `missingOn`、世界坐标距离 `positionDelta` 和各字段的双端取值。两端均缺失也计为不一致 |
+| `diff_entity` | 并发比对两端的物品、角色或舱室。支持按 `id` 或 1–20 个 `ids`（范围 0–65535）精确比对，也可省略 ID 按 `scope`（`all`/`characters`/`items`/`hulls`，默认 `all`）与 `limit`（1–100，默认 20）全图扫描，仅返回不同步项并按单端缺失、差异字段数、坐标偏差和 ID 排序。`position_tolerance` 默认 5（0–1000），其余数值绝对容差 0.001 |
 | `set_component_field` | 修改回合中实体的公共实例字段或属性（支持 `bool`/`int`/`float`/`string` 及 `{"x":10,"y":5}`），返回旧值与读回值 |
 | `run_console_command` | 在选定进程执行原生控制台命令并返回即时日志增量 |
 
@@ -202,6 +211,8 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | `step_frames` | 暂停状态下精确推进 `1–60` 个原生 60 Hz 固定步，返回步数与最新 `roundTime` |
 | `control_character` | `aim` 以坐标或 `targetEntityId` 瞄准，`shoot` 按时长或 `shots` 射击，`reload` 装弹。`select_slot` 装备快捷栏 0–9、右手 10 或左手 11。`move` 需要 `direction`（left/right/up/down），可传 `run`、`crouch`，默认 500 ms。`use` 可传 `mode`（use/select/deselect）、`targetEntityId`，默认 200 ms。时长 `duration_ms` 为 16–5000。`drop` 按 `slot` 或 `itemId` 丢弃，省略时丢第一件手持物品。`clear` 释放输入并恢复接管前启用的 AI。联机客户端仅能操作本机玩家，专服用 `characterId` 指定角色 |
 | `get_perf_stats` | 读取最近/最长 Update 耗时、物品/角色/舱室数、托管内存及各代 GC 计数。客户端另有 FPS 与粒子数。联机时 `network` 返回在线人数，客户端还有原生 ping（毫秒，暂无样本时为 `null`）及服务端最近确认收到的客户端实体事件 ID，专服还有缓冲的实体事件数。单机时 `network` 为 `null` |
+| `network_metrics` | 回合内按需 `start`/`read`/`stop`（可选 `reset`、`limit` 1–50 默认 20）采样联机网络：实体事件创建/发送/接收计数与 Top 排行、专服事件队列与各客户端未确认事件峰值、客户端 ACK 增量与 ping，以及实际收发字节/包数与可靠通道重传统计。停止、回合结束或断连自动撤销采样补丁 |
+| `profile_runtime` | 回合内按需 `start`/`read`/`stop`（`start` 可选 `owner` 子串过滤、`include_phases` 默认 `true`、`max_methods` 1–64 默认 32；`limit` 1–50 默认 20；可选 `reset`）剖析整帧 Update、7 个核心主循环阶段及被补丁方法的调用次数、总/均/最大/P95（近 128 次）耗时、精确托管分配字节增量与 GC 增量（客户端另报 FPS）。热路径零分配，停止或回合结束自动清理专用补丁 |
 | `combat_metrics` | `start` / `read` / `stop`（可选 `reset: true`）采样发射弹丸数、角色与结构命中伤害、最近 50 条事件与伤病增量、窗口 FPS、最长 Update 及 GC 增量 |
 
 ### 图形 UI 与原生截屏（仅客户端）
@@ -240,8 +251,13 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 1. 依次调用 `launch_game {"target":"server","wait_ready_seconds":60}` 和 `launch_game {"wait_ready_seconds":60}`。
 2. 从客户端主菜单调用 `multiplayer {"action":"connect","name":"Tester","wait_connected_seconds":30}`。专服启用密码时，一并传入 `password`。用 `multiplayer {"target":"server","action":"clients"}` 核对名单。
 3. 客户端就绪后调用 `start_sub_test {"target":"server","submarine":"Dugong"}`。两端的 `game_status` 都显示 `inRound: true` 后，通过 `inspect_entity {"target":"server","query":"toolbox","limit":1}` 取得实际物品 ID。
-4. 以物品 ID 123 为例，调用 `diff_entity {"id":123,"position_tolerance":5}`。移动实体的双端采样可能跨帧，可在静止后复查。用 `get_perf_stats {}` 和 `get_perf_stats {"target":"server"}` 查看同期网络统计。
+4. 可直接调用 `diff_entity {"scope":"all","limit":20,"position_tolerance":5}` 扫描全图不同步实体，或按单个 ID（如 `{"id":123}`）精查。移动实体的双端采样可能跨帧，可在静止后复查。联机流量和事件积压可用 `network_metrics {"target":"server","action":"start"}` → `read` → `stop` 采样。
 5. 调用 `multiplayer {"action":"disconnect"}` 让客户端回主菜单，再用 `end_round {"target":"server"}` 结束专服回合。
+
+### 4. 插件卸载泄漏定位与热点剖析
+
+1. 卸载失败或控制台提示插件未完全卸载时，调用 `list_mods {}` 查看 `unloadingContexts`，再调用 `diagnose_unload {"mod":"YourMod"}` 直接读取残留的 Harmony 补丁、原生钩子、控制台命令、游戏核心静态引用、Timer 与 JSON 缓存路径（也可在卸载前对已加载插件做预检）。
+2. 回合内排查卡顿或高分配时，调用 `profile_runtime {"target":"server","action":"start","owner":"YourMod"}` → 执行若干帧或操作 → `profile_runtime {"target":"server","action":"read"}` 查看阶段耗时占比、方法总/均/最大/P95 耗时和精确托管分配增量，最后 `stop` 释放临时补丁。
 
 ---
 
