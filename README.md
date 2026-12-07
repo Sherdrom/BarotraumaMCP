@@ -27,7 +27,15 @@
 2. 启动 Barotrauma，在主菜单 **模组 (Mods)** 中勾选 **BarotraumaMCP** 并应用。
 3. 首次加载客户端原生 C# 插件时，按游戏弹窗点击**允许 / 确认**完成授权。
 
-> **关于客户端 DLL 授权与高频开发提示**：Barotrauma 1.15 客户端会对未签名的原生 C# 插件按 MD5 弹出信任确认（记录于 `Data/approvedassemblies.xml`），MCP 不会绕过或代点该安全弹窗。日常高频修改目标 Mod 的 C# 逻辑/数值/伤害/AI 时，推荐直接用 **`target: "server"`（无头 `DedicatedServer`）** 跑 `reload_mod` 与测试回合（零弹窗、秒级启停），最后再切图形客户端集中做画面/UI 验收。
+远程开发时，先调用 `game_status`。返回的 `buildApprovalForm: true` 表示本次连接支持远程确认。随后调用 `build_mod`。当本机 SDK 编译的 DLL 与模组清单中当前平台的部署文件吻合且内容发生变化，Host 会在会话里列出项目、DLL 路径和 SHA-256。你可以选择：
+
+- **仅信任本次构建**。下次 DLL 内容变化时重新询问。
+- **信任此项目后续构建的下列 DLL**。同一构建项目再次产出这些 DLL 时自动续批。新增 DLL 路径或改用另一个构建项目时重新询问。
+- **拒绝或取消**。Host 不登记这次授权。两分钟内没有回应也按取消处理。
+
+授权后，通过 `launch_game` 冷启动图形客户端，Host 会重新核对文件并合并到游戏的 `Data/approvedassemblies.xml`。已经打开游戏时，先使用 `stop_game`。`reload_mod` 的客户端构建走同一确认流程，允许 `fallback_restart: true` 时可以冷启应用已确认的构建。直接从 Steam 启动、客户端不支持表单、外部编译或 DLL 与编译记录不符时，使用游戏原有的确认流程。
+
+Host 在本机游戏目录的 `Data/barotraumamcp-build-trust.xml` 保存项目授权和等待冷启动的构建哈希。关闭 Host 后移除对应的 `Assembly` 条目即可撤销后续自动续批。游戏已经批准的具体版本由游戏自己的信任记录管理。
 
 ### 2. 配置 AI 客户端（MCP）
 

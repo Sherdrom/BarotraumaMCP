@@ -8,7 +8,7 @@ using System.IO.Compression;
 
 namespace Smoke;
 
-internal sealed class HostClient : IDisposable
+internal sealed partial class HostClient : IDisposable
 {
     private readonly Process process;
     private readonly Task<string> errors;
@@ -56,6 +56,15 @@ internal sealed class HostClient : IDisposable
         int id = ++sequence;
         await Send(new { jsonrpc = "2.0", id, method, @params = p });
         string? line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(135));
+        if (OnConfirmation != null && line != null)
+        {
+            var packet = JsonSerializer.Deserialize<JsonElement>(line);
+            if (packet.TryGetProperty("method", out var requestMethod) && requestMethod.ValueEquals("elicitation/create"))
+            {
+                await OnConfirmation(packet);
+                line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
         if (line == null) throw new Exception("Host exited: " + await errors);
         var result = JsonSerializer.Deserialize<JsonElement>(line);
         if (result.GetProperty("id").GetInt32() != id || result.GetProperty("jsonrpc").GetString() != "2.0" || !result.TryGetProperty("result", out var value))
@@ -63,9 +72,9 @@ internal sealed class HostClient : IDisposable
         return value;
     }
 
-    internal async Task Handshake(string version)
+    internal async Task Handshake(string version, object? capabilities = null)
     {
-        var init = await Rpc("initialize", new { protocolVersion = version, capabilities = new { }, clientInfo = new { name = "smoke", version = "1" } });
+        var init = await Rpc("initialize", new { protocolVersion = version, capabilities = capabilities ?? new { }, clientInfo = new { name = "smoke", version = "1" } });
         Program.Check(init.GetProperty("protocolVersion").GetString() == version, "stdio handshake " + version);
         await Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
         await Rpc("ping", new { });

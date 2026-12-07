@@ -62,6 +62,7 @@ internal static class Program
             using var older = new HostClient(host, scratch, port);
             older.Handshake(version).GetAwaiter().GetResult();
         }
+        HostClient.CheckBuildTrust(host, scratch, port).GetAwaiter().GetResult();
         using var rpc = new HostClient(host, scratch, port);
         rpc.Handshake("2025-11-25").GetAwaiter().GetResult();
         rpc.CheckCatalog().GetAwaiter().GetResult();
