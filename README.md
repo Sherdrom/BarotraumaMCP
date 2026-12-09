@@ -89,6 +89,45 @@ claude mcp add --transport stdio barotrauma -- $dotnet $hostDll
 
 连接完成后调用 `game_status` 验证状态；也可以直接请求 `curl -fsS http://127.0.0.1:27095/health`（客户端）或 `http://127.0.0.1:27096/health`（服务端）。内部回环 HTTP 接口拒绝携带 `Origin`、缺失 `Host` 或非本机 `Host` 的请求。
 
+### 3. 安装配套 Skill（推荐）
+
+本仓库内置了通用配套技能 [`.agents/skills/barotrauma-mcp/SKILL.md`](.agents/skills/barotrauma-mcp/SKILL.md)，涵盖双端路由边界、远程冷启动授权流、多人联机模组顺序对齐与大厅复核、卸载泄漏定位及热点剖析规范。
+
+在本仓库内打开支持 `.agents/skills/` 的 AI 工具时会自动发现；若希望在开发**其他 Mod 仓库**时也能自动调用该技能，请将其链接或复制到对应客户端的全局技能目录：
+
+**macOS / Linux（在模组根目录执行，按所用客户端任选其一或多个）：**
+
+```sh
+skill="$PWD/.agents/skills/barotrauma-mcp"
+
+# Codex CLI / 通用 .agents
+mkdir -p ~/.agents/skills && ln -sfn "$skill" ~/.agents/skills/barotrauma-mcp
+
+# Claude Code
+mkdir -p ~/.claude/skills && ln -sfn "$skill" ~/.claude/skills/barotrauma-mcp
+
+# Antigravity / Gemini
+mkdir -p ~/.gemini/config/skills && ln -sfn "$skill" ~/.gemini/config/skills/barotrauma-mcp
+```
+
+**Windows（PowerShell，在模组根目录执行，按所用客户端任选其一或多个）：**
+
+```powershell
+$skill = (Resolve-Path ".\.agents\skills\barotrauma-mcp").Path
+
+# Codex CLI / 通用 .agents
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.agents\skills" | Out-Null
+Copy-Item -Recurse -Force $skill "$env:USERPROFILE\.agents\skills\barotrauma-mcp"
+
+# Claude Code
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
+Copy-Item -Recurse -Force $skill "$env:USERPROFILE\.claude\skills\barotrauma-mcp"
+
+# Antigravity / Gemini
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\skills" | Out-Null
+Copy-Item -Recurse -Force $skill "$env:USERPROFILE\.gemini\config\skills\barotrauma-mcp"
+```
+
 ---
 
 ## 环境变量
@@ -139,6 +178,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | 目录 / 文件 | 说明 |
 | --- | --- |
 | `PluginInfo.xml` | 原生插件清单，声明 Mac / Windows / Linux × Client / Server 共 6 个入口（`notsyncedinmultiplayer="true"`） |
+| `.agents/skills/barotrauma-mcp/` | 配套 AI Agent 技能（`SKILL.md`），提供双端路由、联机模组顺序校验与专项排错流程 |
 | `MCPHost/` | 自动部署的跨平台 stdio Host（`BarotraumaMCPHost.dll`、`.deps.json`、`.runtimeconfig.json`） |
 | `bin/{Mac,Windows,Linux}/{Client,Server}/` | 各平台自动部署的原生插件产物（仅 `.dll` + `.deps.json`） |
 | `Source/ClientProject/` | 客户端工程（`MacClient` / `WindowsClient` / `LinuxClient`）与图形/输入/UI 源码 |
