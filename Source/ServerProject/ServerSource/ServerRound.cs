@@ -31,6 +31,6 @@ internal static class ServerRound
             lobby.LevelSeed = previousSeed;
             throw new ApiError(409, "Server could not start the round: " + result);
         }
-        return new { submarine = sub.Name, startRequested = true, mode, level_seed = lobby.LevelSeed, inRound = Plugin.InRound };
+        return new { submarine = sub.Name, file_path = sub.FilePath, startRequested = true, mode, level_seed = lobby.LevelSeed, inRound = Plugin.InRound };
     }
 }

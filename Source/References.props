@@ -1,25 +1,31 @@
 <Project>
   <PropertyGroup>
     <GameDir Condition="'$(GameDir)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '../../..'))</GameDir>
-    <RefsRoot Condition="'$(Refs)' != ''">$([System.IO.Path]::GetFullPath('$(Refs)', '$(MSBuildStartupDirectory)'))</RefsRoot>
-    <RefPlatform>$(PlatformName)</RefPlatform>
-    <RefPlatform Condition="'$(PlatformName)' == 'Mac'">OSX</RefPlatform>
-    <MonoGamePlatform>$(PlatformName)</MonoGamePlatform>
-    <MonoGamePlatform Condition="'$(PlatformName)' == 'Mac'">MacOS</MonoGamePlatform>
+    <BarotraumaReferenceVersion Condition="'$(BarotraumaReferenceVersion)' == ''">1.15.36.1</BarotraumaReferenceVersion>
+    <HarmonyXVersion Condition="'$(HarmonyXVersion)' == ''">2.16.0</HarmonyXVersion>
+    <ImmutableCollectionsVersion Condition="'$(ImmutableCollectionsVersion)' == ''">9.0.0</ImmutableCollectionsVersion>
     <GameAssembly Condition="'$(BuildTarget)' == 'Client'">Barotrauma</GameAssembly>
     <GameAssembly Condition="'$(BuildTarget)' == 'Server'">DedicatedServer</GameAssembly>
-    <GameReferenceDir>$(GameDir)</GameReferenceDir>
-    <GameReferenceDir Condition="'$(RefsRoot)' != ''">$(RefsRoot)/$(RefPlatform)</GameReferenceDir>
-    <GameReference>$(GameReferenceDir)/$(GameAssembly).dll</GameReference>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="System.Reflection.Metadata" HintPath="$(GameDir)/System.Reflection.Metadata.dll" Private="false" Condition="'$(RefsRoot)' == ''" />
-    <Reference Include="$(GameAssembly)" HintPath="$(GameReference)" Private="false" />
-    <Reference Include="BarotraumaCore" HintPath="$(GameReferenceDir)/BarotraumaCore.dll" Private="false" />
-    <Reference Include="0Harmony;MonoGame.Framework.$(MonoGamePlatform).NetStandard;Farseer.NetStandard;XNATypes;System.Collections.Immutable">
-      <HintPath Condition="'$(RefsRoot)' == ''">$(GameDir)/%(Identity).dll</HintPath>
-      <HintPath Condition="'$(RefsRoot)' != '' and Exists('$(RefsRoot)/%(Identity).dll')">$(RefsRoot)/%(Identity).dll</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized"
+                      Version="$(BarotraumaReferenceVersion)"
+                      GeneratePathProperty="true"
+                      PrivateAssets="all" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries"
+                      Version="$(BarotraumaReferenceVersion)"
+                      PrivateAssets="all" />
+    <PackageReference Include="HarmonyX"
+                      Version="$(HarmonyXVersion)"
+                      ExcludeAssets="runtime"
+                      PrivateAssets="all" />
+    <PackageReference Include="System.Collections.Immutable"
+                      Version="$(ImmutableCollectionsVersion)"
+                      ExcludeAssets="runtime"
+                      PrivateAssets="all" />
   </ItemGroup>
+  <PropertyGroup>
+    <GameReferenceDir>$(PkgBarotrauma_ReferenceAssemblies_Vanilla_Publicized)/assemblies/$(PlatformName)</GameReferenceDir>
+    <GameReference>$(GameReferenceDir)/$(GameAssembly).dll</GameReference>
+  </PropertyGroup>
 </Project>

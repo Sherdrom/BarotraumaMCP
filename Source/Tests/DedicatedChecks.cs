@@ -1,5 +1,6 @@
 extern alias server;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.Http.Json;
@@ -254,7 +255,7 @@ internal static class DedicatedChecks
                 using var refusal = await http.PostAsJsonAsync($"http://127.0.0.1:{port}/tools/multiplayer", new { action });
                 Program.Check(refusal.StatusCode == HttpStatusCode.Conflict, "native dedicated rejects " + action);
             }
-            await Round(rpc, http, port);
+            await Round(rpc, http, port, dir, game);
             await rpc.Value("stop_game", server);
             status = await rpc.Value("game_status", server);
             Program.Check(!status.GetProperty("running").GetBoolean() && !status.GetProperty("online").GetBoolean(), "dedicated native quit, process exited and listener closed");
@@ -280,7 +281,7 @@ internal static class DedicatedChecks
         }
     }
 
-    private static async Task Round(HostClient rpc, HttpClient http, int port)
+    private static async Task Round(HostClient rpc, HttpClient http, int port, string dir, string game)
     {
         var server = new { target = "server" };
         async Task WaitForRound(bool running)
@@ -574,6 +575,57 @@ internal static class DedicatedChecks
         await rpc.Value("start_sub_test", new { target = "server", mode = "mission", level_seed = "MCP-mission" });
         await WaitForRound(true);
         Program.Check((await Probe("smokescene", "scene ")).StartsWith("scene CoOpMode MCP-mission "), "dedicated mission mode loads its own requested seed");
+        await rpc.Fails("start_sub_test", new { target = "server", submarine = "Dugong" }, "end_round_first");
+
+        // Option A: load a .sub directly from disk, verify error guards keep the active round alive, then hot-reload v1 -> v2 in one call.
+        string subDir = Directory.CreateDirectory(Path.Combine(dir, "Submarines")).FullName;
+        string testSub = Path.Combine(subDir, "McpCircuitTest.sub");
+        string corruptSub = Path.Combine(subDir, "Corrupt.sub");
+        File.WriteAllText(corruptSub, "not a gzip submarine");
+        void WriteVariant(string probeValue)
+        {
+            XDocument doc;
+            using (var src = File.OpenRead(Path.Combine(game, "Content/Submarines/Dugong.sub")))
+            using (var gz = new GZipStream(src, CompressionMode.Decompress))
+                doc = XDocument.Load(gz);
+            doc.Root!.SetAttributeValue("name", "McpCircuitTest");
+            var memory = doc.Root.Elements("Item").First(e => (string?)e.Attribute("identifier") == "memorycomponent");
+            memory.Element("MemoryComponent")!.SetAttributeValue("Value", probeValue);
+            using var dst = File.Create(testSub);
+            using var gzOut = new GZipStream(dst, CompressionMode.Compress);
+            doc.Save(gzOut);
+        }
+        static string[] MemoryValues(JsonElement items) => items.EnumerateArray()
+            .SelectMany(e => e.GetProperty("details").GetProperty("components").EnumerateArray())
+            .Where(c => c.GetProperty("type").ValueEquals("MemoryComponent"))
+            .Select(c => c.GetProperty("fields").GetProperty("Value").GetString() ?? "").ToArray();
+        WriteVariant("CircuitProbeV1");
+        await rpc.Fails("start_sub_test", new { target = "server", sub_path = Path.Combine(Path.GetPathRoot(dir)!, "outside.sub"), end_round_first = true }, "inside");
+        await rpc.Fails("start_sub_test", new { target = "server", sub_path = Path.Combine(subDir, "Missing.sub"), end_round_first = true }, "404");
+        await rpc.Fails("start_sub_test", new { target = "server", sub_path = corruptSub, end_round_first = true }, "corrupted");
+        Program.Check((await rpc.Value("game_status", server)).GetProperty("health").GetProperty("inRound").GetBoolean(),
+            "rejected sub_path does not end the running round");
+        var v1Start = await rpc.Value("start_sub_test", new { target = "server", sub_path = "Submarines/McpCircuitTest.sub", end_round_first = true, level_seed = "MCP-sub-v1" });
+        Program.Check(v1Start.GetProperty("submarine").ValueEquals("McpCircuitTest") &&
+            v1Start.GetProperty("file_path").GetString()!.EndsWith("McpCircuitTest.sub", StringComparison.OrdinalIgnoreCase),
+            "start_sub_test loaded relative sub_path from disk while ending previous round");
+        await WaitForRound(true);
+        var v1Probe = await rpc.Value("inspect_entity", new { target = "server", query = "memorycomponent", detail = "full", limit = 20 });
+        Program.Check(MemoryValues(v1Probe).Contains("CircuitProbeV1") &&
+            v1Probe[0].GetProperty("details").TryGetProperty("connections", out _),
+            "v1 .sub circuit component is loaded and inspectable");
+
+        WriteVariant("CircuitProbeV2");
+        await rpc.Value("start_sub_test", new { target = "server", sub_path = testSub, end_round_first = true, level_seed = "MCP-sub-v2" });
+        await WaitForRound(true);
+        var v2Probe = await rpc.Value("inspect_entity", new { target = "server", query = "memorycomponent", limit = 20 });
+        var v2Values = MemoryValues(v2Probe);
+        Program.Check(v2Values.Contains("CircuitProbeV2") && !v2Values.Contains("CircuitProbeV1"),
+            "modified .sub reloaded from disk without restarting server");
+
+        var refreshed = await rpc.Value("start_sub_test", new { target = "server", submarine = "Dugong", refresh = true, end_round_first = true, level_seed = "MCP-refresh" });
+        Program.Check(refreshed.GetProperty("submarine").ValueEquals("Dugong"), "named submarine start with refresh: true and end_round_first: true succeeds");
+        await WaitForRound(true);
         await rpc.Value("end_round", server);
     }
 }

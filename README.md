@@ -146,9 +146,7 @@ Copy-Item -Recurse -Force $skill "$env:USERPROFILE\.gemini\config\skills\barotra
 
 工程结构对齐标准 Barotrauma 多平台插件布局（`ClientProject` / `ServerProject` / `SharedProject` / `Solutions`）。
 
-### 单平台本机构建
-
-不传 `-p:Refs` 时，自动从 `<GameDir>` 读取当前平台的游戏 DLL，编译并部署当前平台的 Client、Server、Host 以及 Smoke 测试：
+### 单平台构建
 
 ```sh
 # macOS
@@ -163,14 +161,10 @@ dotnet build Source/Solutions/LinuxSolution.slnf -p:NuGetAudit=false --disable-b
 
 ### 全平台六目标交叉构建
 
-准备一份跨平台引用目录（例如 `/path/to/Refs`），其目录结构为：
-- `OSX/`、`Windows/`、`Linux/`：各放对应平台的 `Barotrauma.dll`、`DedicatedServer.dll`、`BarotraumaCore.dll`
-- 根目录：放公共依赖（`0Harmony.dll`、`Farseer.NetStandard.dll`、`XNATypes.dll`、`System.Collections.Immutable.dll` 等）及三个平台的 `MonoGame.Framework.{MacOS,Windows,Linux}.NetStandard.dll`
-
-传入 `-p:Refs` 即可一次性构建并部署全部 6 组插件与 `MCPHost/`：
+项目通过 NuGet 自动拉取 `Barotrauma.ReferenceAssemblies.Vanilla.Publicized`、`Barotrauma.ReferenceAssemblies.Libraries`、`HarmonyX` 与 `System.Collections.Immutable`（均为编译期 `PrivateAssets="all"`，不带入运行期依赖），无需手工准备 `-p:Refs`，直接执行即可一次性构建并部署全部 6 组插件与 `MCPHost/`：
 
 ```sh
-dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false --disable-build-servers -m:1
+dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-servers -m:1
 ```
 
 ### 目录结构
@@ -235,7 +229,7 @@ dotnet build Source/BarotraumaMCP.sln -p:Refs=/path/to/Refs -p:NuGetAudit=false 
 | 工具 | 说明 |
 | --- | --- |
 | `multiplayer` | 客户端从主菜单用 `action: "connect"` 直连。可传 `endpoint`（默认 `127.0.0.1:27015`，省略端口取 27015）、昵称 `name`、服务器密码 `password` 和 `wait_connected_seconds`（0–30，默认 0 立即返回）。`disconnect` 退出联机并回主菜单。`clients` 在任一联机端列出玩家 ID、昵称、角色、队伍、ping、是否入局、房主和权限，客户端另有 `isLocal` |
-| `start_sub_test` | `submarine` 默认 `Dugong`。客户端 `mode` 默认 `test`，也可用 `sandbox` 开启单人开发沙盒。专服默认 `sandbox`，`mission` 需大厅启用可用的合作任务类型。单人 `mission` 与专服 `test` 返回 409。非空 `level_seed` 指定关卡种子，单人 `test` 省略种子时沿用原有无关卡测试场景 |
+| `start_sub_test` | `submarine` 默认 `Dugong`，也可用 `sub_path` 直接从磁盘加载游戏目录或临时目录内的 `.sub` 文件（与 `submarine` 互斥，自动校验 `.sub` 后缀且拒绝越界和符号链接）。按名称加载时可传 `refresh: true` 绕过内存缓存重新读盘；回合内重测可传 `end_round_first: true` 自动先结束当前回合（无效或损坏文件会先拦截，不误结束当前回合）。客户端 `mode` 默认 `test`，也可用 `sandbox`；专服默认 `sandbox`，`mission` 需大厅启用可用的合作任务类型。非空 `level_seed` 指定关卡种子 |
 | `end_round` | 客户端退回主菜单（战役仅在友好前哨站走原版保存退出），服务端执行原生 `EndGame` 回到大厅 |
 | `spawn_item` | 按世界坐标、`containerEntityId` 或角色 `placement` 刷出物品。角色落点支持 `player_hand`、`player_inventory`、`world` 和五个穿戴槽 `head`、`inner_clothes`、`outer_clothes`、`card`、`bag`。专服或指定 NPC 可传 `characterId`。穿戴需要兼容空槽，失败会清理临时物品并返回 409。支持 `condition`（0–100%）与 `quality`（0–3） |
 | `spawn_character` | 按 `species` 与绝对坐标 `x/y`，或相对角色（默认当前玩家，服务端或指定 NPC 可传 `characterId`）偏移 `offset_x/offset_y`（默认 `150/0`）刷出角色，可选 `team`（`None`/`FriendlyNPC`/`Team1`） |

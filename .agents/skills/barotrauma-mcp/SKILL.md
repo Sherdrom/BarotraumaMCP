@@ -43,7 +43,7 @@ description: >-
 
 ### 3.1 无头专服零弹窗测试与热重载
 
-1. `launch_game {"target":"server","wait_ready_seconds":60}` → `start_sub_test {"target":"server","submarine":"Dugong"}`。
+1. `launch_game {"target":"server","wait_ready_seconds":60}` → `start_sub_test {"target":"server","submarine":"Dugong"}`。若直接迭代外部修改的 `.sub`（如电路设计），传 `sub_path`（相对游戏目录或系统临时目录的 `.sub`）或 `submarine` + `refresh: true`，配合 `end_round_first: true` 单次调用即可读盘重载并重开测试。
 2. 布置测试现场：`spawn_item` / `spawn_character` / `set_character_state` / `set_hull_state`；同回合反复复测用 `cleanup_entities {"target":"server","remove_dead":true,"repair_submarine":true}` 复位。
 3. 改代码后：`end_round {"target":"server"}` → `reload_mod {"target":"server","mod":"<Mod>"}`（多 `.csproj` 时显式传 `project`）。
 4. 结束时 `stop_game {"target":"server"}` 干净停服。
