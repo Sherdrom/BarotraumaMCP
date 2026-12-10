@@ -124,7 +124,7 @@ internal static class Catalog
             [Schema(new { action = Choice("start"), reset = Bool, owner = Text, include_phases = IncludePhases, max_methods = MaxMethods, limit = MetricsLimit }, "action"),
              Schema(new { action = Choice("read", "stop"), reset = Bool, limit = MetricsLimit }, "action")])),
         Tool("combat_metrics", "Start, read or stop combat and performance sampling. Reset clears the window.", new { action = Choice("start", "read", "stop"), reset = Bool }, "action"),
-        Tool("start_sub_test", "Start a round on Dugong or a named submarine with an optional level seed. Client: test (default) or sandbox. Server: sandbox (default) or mission.", new { submarine = Text, mode = Choice("test", "sandbox", "mission"), level_seed = Text }),
+        Tool("start_sub_test", "Start a round on Dugong, a named submarine, or a .sub file path (sub_path). Set refresh: true to reload a named submarine from disk, or end_round_first: true to end an active round first. Client: test (default) or sandbox. Server: sandbox (default) or mission.", new { submarine = Text, sub_path = Text, refresh = Bool, end_round_first = Bool, mode = Choice("test", "sandbox", "mission"), level_seed = Text }),
         Tool("end_round", "Return to the server lobby or client main menu. The client uses its native campaign save path.", new { }),
         Tool("run_console_command", "Execute a native console command and read its immediate output.", new { command = Text }, "command"),
         Tool("spawn_item", "Spawn in world coordinates, in a character's hands/inventory or an empty wearable slot (default controlled player; supply characterId on server or for NPCs), or in containerEntityId. Use placement for destination when target selects client/server. Condition is a percentage.", new { identifier = Text, target = Choice("player_hand", "player_inventory", "world"), placement = Choice("player_hand", "player_inventory", "world", "head", "inner_clothes", "outer_clothes", "card", "bag"), characterId = Id, containerEntityId = Id, x = Number, y = Number, condition = Percent, quality = Int(0, 3) }, "identifier"),
@@ -173,6 +173,12 @@ internal static class Catalog
             throw new ArgumentException("Specify a single item destination.");
         if (name == "spawn_character" && Has("characterId") && (Has("x") || Has("y")))
             throw new ArgumentException("Specify either world coordinates or characterId.");
+        if (name == "start_sub_test")
+        {
+            if (Has("submarine") && Has("sub_path")) throw new ArgumentException("Specify either submarine or sub_path.");
+            if (Has("sub_path") && !args.Text("sub_path").EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("sub_path must end with .sub.");
+        }
     }
 
     internal static (string Host, int Port) ServerAddress(string value)

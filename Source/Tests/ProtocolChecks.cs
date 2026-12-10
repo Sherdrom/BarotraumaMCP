@@ -117,6 +117,9 @@ internal sealed partial class HostClient : IDisposable
             Choices(Properties("inspect_prefab"), "category", "item", "character", "affliction", "talent", "structure", "job", "submarine", "event") &&
             Properties("inspect_prefab").GetProperty("include_xml").GetProperty("type").ValueEquals("boolean") &&
             Choices(Properties("start_sub_test"), "mode", "test", "sandbox", "mission") &&
+            Properties("start_sub_test").GetProperty("sub_path").GetProperty("minLength").GetInt32() == 1 &&
+            Properties("start_sub_test").GetProperty("refresh").GetProperty("type").ValueEquals("boolean") &&
+            Properties("start_sub_test").GetProperty("end_round_first").GetProperty("type").ValueEquals("boolean") &&
             Properties("start_sub_test").GetProperty("level_seed").GetProperty("minLength").GetInt32() == 1 &&
             Properties("get_console_logs").GetProperty("query").GetProperty("minLength").GetInt32() == 1,
             "inspection, log search and round parameters are present in the public schemas");
@@ -203,6 +206,10 @@ internal sealed partial class HostClient : IDisposable
         await Fails("get_console_logs", new { query = "  " }, "query");
         await Fails("start_sub_test", new { mode = "campaign" }, "mode");
         await Fails("start_sub_test", new { level_seed = "" }, "level_seed");
+        await Fails("start_sub_test", new { submarine = "Dugong", sub_path = "Submarines/test.sub" }, "either");
+        await Fails("start_sub_test", new { sub_path = "Submarines/test.xml" }, ".sub");
+        await Fails("start_sub_test", new { refresh = 1 }, "refresh");
+        await Fails("start_sub_test", new { end_round_first = "true" }, "end_round_first");
         await Fails("cleanup_entities", new { ids = new[] { -1 } }, "ids");
         await Fails("cleanup_entities", new { remove_dead = false }, "Supply");
         foreach (string name in phaseTwo.Split(' ')) await Fails(name, new { unknown = 0 }, name is "pause_game" or "combat_metrics" or "control_character" or "interact_ui" ? "Missing" : "Unknown");

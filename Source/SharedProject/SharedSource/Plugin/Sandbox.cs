@@ -7,7 +7,7 @@ namespace BarotraumaMCP;
 
 internal static class Sandbox
 {
-    internal static object Execute(string tool, JsonElement a, ConsoleLog log)
+    internal static object Execute(string tool, JsonElement a, ConsoleLog log, string workspace)
     {
         if (tool == "run_console_command")
         {
@@ -20,17 +20,30 @@ internal static class Sandbox
 #endif
         if (tool == "start_sub_test")
         {
-            if (!Plugin.AtMenu) throw new ApiError(409, "Return to the main menu before starting a test round.");
-#if CLIENT
+#if SERVER
+            string mode = a.Text("mode", "sandbox");
+            if (mode == "test") throw new ApiError(409, "TestMode requires a single-player client.");
+#else
             string mode = a.Text("mode", "test");
             if (mode == "mission") throw new ApiError(409, "Mission requires a multiplayer server lobby.");
 #endif
-            string name = a.Text("submarine", "Dugong");
-            var sub = SubmarineInfo.SavedSubmarines.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                ?? throw new ApiError(404, "Submarine not found: " + name);
+            bool ending = Plugin.InRound;
+            if (ending)
+            {
+                if (!a.Flag("end_round_first")) throw new ApiError(409, "Return to the main menu before starting a test round, or set end_round_first: true.");
+                if (GameMain.GameSession.RoundEnding) throw new ApiError(409, "Wait for the current round to finish ending.");
+                EnsureCanEndRound();
+            }
+            else if (!Plugin.AtMenu) throw new ApiError(409, "Return to the main menu before starting a test round.");
+            var sub = ResolveSubmarine(a, workspace);
+            if (ending)
+            {
+                EndRound();
+                if (!Plugin.AtMenu) throw new ApiError(409, "Return to the main menu before starting a test round.");
+            }
             string? seed = a.TryGetProperty("level_seed", out var levelSeed) ? levelSeed.GetString() : null;
 #if SERVER
-            return ServerRound.Start(sub, a.Text("mode", "sandbox"), seed);
+            return ServerRound.Start(sub, mode, seed);
 #else
             var preset = mode == "test" ? GameModePreset.TestMode : GameModePreset.DevSandbox;
             try
@@ -48,7 +61,7 @@ internal static class Sandbox
                             crew.AddCharacterInfo(new CharacterInfo(CharacterPrefab.HumanSpeciesName, jobOrJobPrefab: job));
                     crew.InitSinglePlayerRound();
                 }
-                return new { submarine = sub.Name, inRound = true, mode, level_seed = Level.Loaded?.Seed };
+                return new { submarine = sub.Name, file_path = sub.FilePath, inRound = true, mode, level_seed = Level.Loaded?.Seed };
             }
             catch { if (GameMain.GameSession != null) GameMain.QuitToMainMenu(save: false); throw; }
 #endif
@@ -56,14 +69,8 @@ internal static class Sandbox
         if (!Plugin.InRound || GameMain.GameSession.RoundEnding) throw new ApiError(409, "Start a test round first.");
         if (tool == "end_round")
         {
-#if SERVER
-            GameMain.Server.EndGame();
-#else
-            bool campaign = GameMain.GameSession.Campaign != null;
-            if (campaign && (!Level.IsLoadedFriendlyOutpost || GameMain.GameSession.DisallowSaving || GameMain.GameSession.Campaign!.CrewDead))
-                throw new ApiError(409, "The campaign cannot save and quit here. Return to the menu manually or save at a friendly outpost.");
-            GameMain.QuitToMainMenu(save: campaign);
-#endif
+            EnsureCanEndRound();
+            EndRound();
             return new { mainMenu = Plugin.AtMenu };
         }
         if (tool == "set_component_field") return Inspect.SetField(a);
@@ -142,5 +149,79 @@ internal static class Sandbox
                 quality = item.Quality, condition = item.ConditionPercentage };
         }
         catch { item.Remove(); throw; }
+    }
+
+    private static void EnsureCanEndRound()
+    {
+#if CLIENT
+        bool campaign = GameMain.GameSession.Campaign != null;
+        if (campaign && (!Level.IsLoadedFriendlyOutpost || GameMain.GameSession.DisallowSaving || GameMain.GameSession.Campaign!.CrewDead))
+            throw new ApiError(409, "The campaign cannot save and quit here. Return to the menu manually or save at a friendly outpost.");
+#endif
+    }
+
+    private static void EndRound()
+    {
+#if SERVER
+        GameMain.Server.EndGame();
+#else
+        GameMain.QuitToMainMenu(save: GameMain.GameSession.Campaign != null);
+#endif
+    }
+
+    private static SubmarineInfo ResolveSubmarine(JsonElement a, string workspace)
+    {
+        if (a.TryGetProperty("sub_path", out _))
+        {
+            string path = ResolveSubPath(a.Text("sub_path"), workspace);
+            if (!File.Exists(path)) throw new ApiError(404, "Submarine file not found: " + path);
+            var loaded = new SubmarineInfo(path);
+            if (loaded.IsFileCorrupted || loaded.SubmarineElement == null)
+                throw new ApiError(409, "Submarine file is corrupted or invalid: " + path);
+            return loaded;
+        }
+        string name = a.Text("submarine", "Dugong");
+        bool refresh = a.Flag("refresh");
+        if (refresh) SubmarineInfo.RefreshSavedSubs();
+        var sub = SubmarineInfo.SavedSubmarines.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ApiError(404, "Submarine not found: " + name);
+        if (refresh && !string.IsNullOrEmpty(sub.FilePath) && File.Exists(sub.FilePath))
+        {
+            string filePath = sub.FilePath;
+            SubmarineInfo.RefreshSavedSub(filePath);
+            sub = SubmarineInfo.SavedSubmarines.FirstOrDefault(s => string.Equals(s.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ApiError(409, "Failed to reload submarine file: " + filePath);
+            if (sub.IsFileCorrupted || sub.SubmarineElement == null)
+                throw new ApiError(409, "Submarine file is corrupted or invalid: " + filePath);
+        }
+        return sub;
+    }
+
+    private static string ResolveSubPath(string raw, string workspace)
+    {
+        if (!raw.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("sub_path must end with .sub.");
+        string gameDir = Path.GetFullPath(Path.Combine(workspace, "..", ".."));
+        string input = Path.GetFullPath(raw, gameDir);
+        string temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        var roots = new List<string>();
+        void AddRoot(string candidate)
+        {
+            if (string.IsNullOrEmpty(candidate)) return;
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+            roots.Add(full);
+            if (new DirectoryInfo(full).ResolveLinkTarget(true)?.FullName is { } resolved)
+                roots.Add(Path.TrimEndingDirectorySeparator(resolved));
+            if (OperatingSystem.IsMacOS() && full.StartsWith("/var/", StringComparison.Ordinal))
+                roots.Add("/private" + full);
+        }
+        AddRoot(gameDir);
+        AddRoot(workspace);
+        AddRoot(temp);
+        if (!OperatingSystem.IsWindows()) AddRoot("/tmp");
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string root = roots.FirstOrDefault(r => input.StartsWith(r + Path.DirectorySeparatorChar, comparison))
+            ?? throw new ArgumentException("sub_path must be inside the game directory or temp directory.");
+        return Paths.Within(root, Path.GetRelativePath(root, input));
     }
 }
