@@ -242,7 +242,7 @@ dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-server
 | 工具 | 说明 |
 | --- | --- |
 | `pause_game` | `paused: true` 冻结世界更新（检查、渲染、截屏继续运行），`false` 恢复 |
-| `step_frames` | 暂停状态下精确推进 `1–60` 个原生 60 Hz 固定步，返回步数与最新 `roundTime` |
+| `step_frames` | 暂停状态下精确推进 `1–60` 个原生 60 Hz 固定步，返回步数与最新 `roundTime`。空专服可传 `accelerated: true` 跳过固定步之间的等待 |
 | `control_character` | `aim` 以坐标或 `targetEntityId` 瞄准，`shoot` 按时长或 `shots` 射击，`reload` 装弹。`select_slot` 装备快捷栏 0–9、右手 10 或左手 11。`move` 需要 `direction`（left/right/up/down），可传 `run`、`crouch`，默认 500 ms。`use` 可传 `mode`（use/select/deselect）、`targetEntityId`，默认 200 ms。时长 `duration_ms` 为 16–5000。`drop` 按 `slot` 或 `itemId` 丢弃，省略时丢第一件手持物品。`clear` 释放输入并恢复接管前启用的 AI。联机客户端仅能操作本机玩家，专服用 `characterId` 指定角色 |
 | `get_perf_stats` | 读取最近/最长 Update 耗时、物品/角色/舱室数、托管内存及各代 GC 计数。客户端另有 FPS 与粒子数。联机时 `network` 返回在线人数，客户端还有原生 ping（毫秒，暂无样本时为 `null`）及服务端最近确认收到的客户端实体事件 ID，专服还有缓冲的实体事件数。单机时 `network` 为 `null` |
 | `network_metrics` | 回合内按需 `start`/`read`/`stop`（可选 `reset`、`limit` 1–50 默认 20）采样联机网络：实体事件创建/发送/接收计数与 Top 排行、专服事件队列与各客户端未确认事件峰值、客户端 ACK 增量与 ping，以及实际收发字节/包数与可靠通道重传统计。停止、回合结束或断连自动撤销采样补丁 |

@@ -103,7 +103,7 @@ internal static class Catalog
              Schema(new { action = Choice("scroll"), nodeId = Node, value = Progress }, "nodeId", "value"),
              Schema(new { action = Choice("scroll"), query = Text, value = Progress }, "query", "value")])),
         Tool("pause_game", "Freeze or resume world updates and keep the selected plugin responsive.", new { paused = Bool }, "paused"),
-        Tool("step_frames", "Advance 1..60 fixed world updates while test-paused. Waits for completion.", new { frames = Int(1, 60) }),
+        Tool("step_frames", "Advance 1..60 fixed world updates while test-paused. On an empty dedicated server accelerated skips pacing between updates. Waits for completion.", new { frames = Int(1, 60), accelerated = Bool }),
         Describe("control_character", "Aim or shoot at world coordinates or an entity, move, use/select/deselect, drop, reload, equip quick slot 0..9 or hand 10 (right)/11 (left), or release input. Server requires characterId; multiplayer client controls its own character.", Forms(
             new { action = Choice("aim", "shoot", "reload", "select_slot", "move", "use", "drop", "clear"), characterId = Id, aim = Point, targetEntityId = Id,
                 duration_ms = Duration, shots = Shots, slot = Slot, direction = Direction, run = Bool, crouch = Bool, mode = UseMode, itemId = Id }, ["action"],

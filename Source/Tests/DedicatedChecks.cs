@@ -526,7 +526,10 @@ internal static class DedicatedChecks
         await rpc.Value("control_character", new { target = "server", characterId, action = "shoot", targetEntityId = buddyId, shots = 1 });
         var step = await rpc.Value("step_frames", new { target = "server", frames = 3 });
         Program.Check(step.GetProperty("frames").GetInt32() == 3 && Math.Abs(step.GetProperty("roundTime").GetDouble() - paused.GetProperty("roundTime").GetDouble() - 3 / 60.0) < 0.002, "dedicated pause and three fixed world updates");
-        await rpc.Value("step_frames", new { target = "server", frames = 40 });
+        var burst = await rpc.Value("step_frames", new { target = "server", frames = 40, accelerated = true });
+        Program.Check(burst.GetProperty("paused").GetBoolean() &&
+            Math.Abs(burst.GetProperty("roundTime").GetDouble() - step.GetProperty("roundTime").GetDouble() - 40 / 60.0) < 0.002,
+            "accelerated dedicated step preserves fixed round time");
         var metrics = await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
         Program.Check(metrics.GetProperty("shotsFired").GetInt32() >= 1, "server control_character aimed and fired a projectile");
         await rpc.Value("control_character", new { target = "server", action = "clear" });
