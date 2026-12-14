@@ -263,6 +263,8 @@ dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-server
 
 ### 1. 无头服务端零弹窗闭环（推荐用于日常改逻辑/数值）
 
+启用 BarotraumaMCP 后，专服在没有客户端连接时不会触发“全员倒下”的 120 秒结束回合倒计时。有人连接后沿用原版判定。空服仍可用 `end_round` 返回大厅，或用 `stop_game` 停服。
+
 1. 启动服务端并确认在线：`launch_game {"target":"server","wait_ready_seconds":60}` → `game_status {"target":"server"}`
 2. 开启测试潜艇：`start_sub_test {"target":"server","submarine":"Dugong"}`（轮询至 `inRound: true`）
 3. 布置与复测现场：

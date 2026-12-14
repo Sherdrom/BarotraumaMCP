@@ -151,6 +151,8 @@ internal static class DedicatedChecks
                         retainedTimer = new System.Threading.Timer(RetainedCallback, null, 40, 40));
                     console.RegisterCommand("smokeai", "Read fixture NPC AI state.", CommandFlags.None, args =>
                         console.AddWarning("AI enabled=" + ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).AIController.Enabled));
+                    console.RegisterCommand("smokeroundtimer", "Read the native round-end timer.", CommandFlags.None, args =>
+                        console.AddWarning("round timer=" + GameMain.Server.EndRoundTimer));
                     console.RegisterCommand("smokescene", "Read the loaded level and a main submarine hull.", CommandFlags.None, args =>
                         console.AddWarning("scene " + GameMain.GameSession.GameMode.GetType().Name + " " + Level.Loaded.Seed + " " +
                             Hull.HullList.First(h => h.Submarine == Submarine.MainSub).ID));
@@ -316,6 +318,8 @@ internal static class DedicatedChecks
             healthNow.GetProperty("localCharacterId").ValueKind == JsonValueKind.Null && healthNow.GetProperty("clientCount").GetInt32() == 0 &&
             clients.GetProperty("count").GetInt32() == 0 && clients.GetProperty("clients").GetArrayLength() == 0,
             "live dedicated round reports multiplayer health and actual empty roster");
+        Program.Check(await Probe("smokeroundtimer", "round timer=") == "round timer=0",
+            "empty dedicated server does not start the crew-down countdown");
         Task<JsonElement> Metrics(string action, bool reset = false, int limit = 20) =>
             rpc.Value("network_metrics", new { target = "server", action, reset, limit });
         async Task<string[]> NetworkHooks()
