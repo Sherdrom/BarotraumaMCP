@@ -148,7 +148,7 @@ internal static class Program
         // No SDL window or enabled player packages. Supply only the menu identity and fixture package list.
         typeof(Screen).GetProperty("Selected")!.SetValue(null, RuntimeHelpers.GetUninitializedObject(typeof(MainMenuScreen)));
         var blank = Path.GetFullPath("core.xml");
-        File.WriteAllText(blank, "<contentpackage name='SmokeCore' corepackage='true' gameversion='1.15.34.1'/>");
+        File.WriteAllText(blank, "<contentpackage name='SmokeCore' corepackage='true' gameversion='1.15.40.0'/>");
         var core = new CorePackage(XDocument.Load(blank), blank);
         typeof(ContentPackageManager.EnabledPackages).GetProperty("Core")!.SetValue(null, core);
         File.WriteAllText("smoke-style.xml", "<style><GUIFrame/><GUIScrollBar><GUIFrameVertical/><GUIFrameHorizontal/></GUIScrollBar><GUIDropDown><GUIButton/></GUIDropDown></style>");
@@ -220,10 +220,10 @@ internal static class Program
     {
         var project = new XDocument(new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
             new XElement("PropertyGroup", new XElement("TargetFramework", "net8.0"), new XElement("Company", "Smoke"), new XElement("Version", "1.0.0")),
-            new XElement("ItemGroup", new XElement("AssemblyMetadata", new XAttribute("Include", "GameVersion"), new XAttribute("Value", "1.15.34.1")),
+            new XElement("ItemGroup", new XElement("AssemblyMetadata", new XAttribute("Include", "GameVersion"), new XAttribute("Value", "1.15.40.0")),
                 new XElement("Reference", new XAttribute("Include", server ? "DedicatedServer" : "Barotrauma"), new XElement("HintPath", Path.Combine(game, server ? "DedicatedServer.dll" : "Barotrauma.dll")), new XElement("Private", "false")))));
         project.Save(Path.Combine(dir, "Dummy.csproj"));
-        File.WriteAllText(Path.Combine(dir, "filelist.xml"), "<contentpackage name='Dummy' gameversion='1.15.34.1'><PluginInfo file='%ModDir%/PluginInfo.xml'/><Talents file='%ModDir%/Talent.xml'/></contentpackage>");
+        File.WriteAllText(Path.Combine(dir, "filelist.xml"), "<contentpackage name='Dummy' gameversion='1.15.40.0'><PluginInfo file='%ModDir%/PluginInfo.xml'/><Talents file='%ModDir%/Talent.xml'/></contentpackage>");
         File.WriteAllText(Path.Combine(dir, "Talent.xml"), "<Talents><Talent identifier='smoketalent'/></Talents>");
         File.WriteAllText(Path.Combine(dir, "PluginInfo.xml"), $"<PluginInfos><MainAssemblyInfo assemblypath='%ModDir%/bin/Debug/net8.0/Dummy.dll' platforms='Any' targets='{(server ? "Server" : "Client")}'/></PluginInfos>");
         File.WriteAllText(Path.Combine(dir, "Dummy.cs"), """
