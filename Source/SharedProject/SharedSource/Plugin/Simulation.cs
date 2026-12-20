@@ -36,6 +36,9 @@ internal sealed class Simulation
     private TaskCompletionSource<object>? request;
     private int wanted, completed;
     private bool updated;
+#if SERVER
+    private bool accelerated;
+#endif
     private long deadline;
     internal bool Paused => session != null && session == GameMain.GameSession && InWorld;
 
@@ -53,6 +56,13 @@ internal sealed class Simulation
         RequireWorld();
         int frames = a.Int("frames", 1, 1, 60);
         if (!Paused || request != null) throw new ApiError(409, "Pause the game and finish any outstanding step first.");
+#if SERVER
+        accelerated = a.Flag("accelerated");
+        if (accelerated && GameMain.Server is not { ConnectedClients.Count: 0 })
+            throw new ApiError(409, "Accelerated stepping requires an empty dedicated server.");
+#else
+        if (a.Flag("accelerated")) throw new ApiError(409, "Accelerated stepping requires an empty dedicated server.");
+#endif
         wanted = frames;
         completed = 0;
         updated = false;
@@ -71,7 +81,16 @@ internal sealed class Simulation
     {
         if (!updated || request == null) return;
         updated = false;
-        if (++completed < wanted) return;
+        if (++completed < wanted)
+        {
+#if SERVER
+            // GameMain subtracts one step immediately after this hook. Queue exactly one more
+            // full native update without changing dt or skipping server, coroutine or plugin hooks.
+            if (accelerated && GameMain.Server is { ConnectedClients.Count: 0 })
+                Timing.Accumulator = Math.Max(Timing.Accumulator, 2 * Timing.Step);
+#endif
+            return;
+        }
 #if CLIENT
         Timing.Alpha = 1;
 #endif

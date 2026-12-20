@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <GameDir Condition="'$(GameDir)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '../../..'))</GameDir>
-    <BarotraumaReferenceVersion Condition="'$(BarotraumaReferenceVersion)' == ''">1.15.36.1</BarotraumaReferenceVersion>
+    <BarotraumaReferenceVersion Condition="'$(BarotraumaReferenceVersion)' == ''">1.15.40.2</BarotraumaReferenceVersion>
     <HarmonyXVersion Condition="'$(HarmonyXVersion)' == ''">2.16.0</HarmonyXVersion>
     <ImmutableCollectionsVersion Condition="'$(ImmutableCollectionsVersion)' == ''">9.0.0</ImmutableCollectionsVersion>
     <GameAssembly Condition="'$(BuildTarget)' == 'Client'">Barotrauma</GameAssembly>

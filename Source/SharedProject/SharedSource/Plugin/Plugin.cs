@@ -59,6 +59,7 @@ public sealed class Plugin : IBarotraumaPlugin
 #if SERVER
             hooks.RegisterHook<PluginOnPreUpdateDelegate>(_ => BeforeUpdate());
             hooks.RegisterHook<PluginOnPostUpdateDelegate>(_ => Stats.EndUpdate());
+            ServerRound.Patch(harmony);
             harmony.Patch(AccessTools.DeclaredMethod(ConsoleLog.Native, "Update"),
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(OnServerConsoleUpdate)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(GameScreen), nameof(GameScreen.Update)),

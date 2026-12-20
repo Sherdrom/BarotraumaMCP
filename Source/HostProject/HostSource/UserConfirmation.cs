@@ -11,8 +11,8 @@ internal sealed class UserConfirmation(Action<object> write)
     {
         Supported = version is "2025-06-18" or "2025-11-25" &&
             capabilities.TryGetProperty("elicitation", out var elicitation) && elicitation.ValueKind == JsonValueKind.Object &&
-            (!elicitation.EnumerateObject().Any() || (version == "2025-11-25" &&
-             elicitation.TryGetProperty("form", out var form) && form.ValueKind == JsonValueKind.Object));
+            (!elicitation.EnumerateObject().Any() ||
+             (elicitation.TryGetProperty("form", out var form) && form.ValueKind == JsonValueKind.Object));
     }
 
     internal void Reply(JsonElement packet)
@@ -23,7 +23,8 @@ internal sealed class UserConfirmation(Action<object> write)
                 ? result.Clone() : default);
     }
 
-    internal const string Once = "仅信任本次构建", Always = "信任此项目后续构建的下列 DLL";
+    private const string Once = "once";
+    internal const string Always = "always";
     internal async Task<string?> Ask(string message, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -34,7 +35,8 @@ internal sealed class UserConfirmation(Action<object> write)
         {
             write(new { jsonrpc = "2.0", id, method = "elicitation/create", @params = new { message,
                 requestedSchema = new { type = "object", required = new[] { "scope" },
-                    properties = new { scope = new { type = "string", title = "授权范围", @enum = new[] { Once, Always } } } } } });
+                    properties = new { scope = new { type = "string", title = "授权范围",
+                        @enum = new[] { Once, Always }, enumNames = new[] { "仅信任本次构建", "信任此项目后续构建的下列 DLL" } } } } } });
             var result = await reply.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellation);
             if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("action", out var action) &&
                 action.ValueKind == JsonValueKind.String && action.ValueEquals("accept") &&

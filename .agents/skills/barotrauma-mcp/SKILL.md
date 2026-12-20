@@ -1,8 +1,9 @@
 ---
 name: barotrauma-mcp
 description: >-
-  Use this skill when developing, testing, debugging, or profiling Barotrauma 1.15+ mods
-  through the BarotraumaMCP server, including client/dedicated-server workflows, multiplayer
+  Use this skill before every BarotraumaMCP tool call to check DLL approvals. It covers
+  Barotrauma 1.15+ mod development, testing, debugging, and profiling through the server,
+  including client and dedicated-server workflows, multiplayer
   connection and mod-order verification, desync checks, UI automation, plugin unload leak
   diagnostics, and runtime profiling.
 ---
@@ -11,6 +12,18 @@ description: >-
 
 本技能用于指导通过 `barotrauma` MCP 服务（35 个工具，支持 Client 与 DedicatedServer 双端）高效完成 Barotrauma 1.15+ 模组开发、联机测试与疑难诊断。
 
+## 0. 每次调用前检查 DLL 授权
+
+每次调用 `barotrauma` 工具前都先运行下方只读检查，包括 `game_status`、专服、连续调用和重试。使用 MCPHost 实际的游戏目录（优先看 `BAROTRAUMA_GAME_DIR`），不沿用上次结果。
+
+- Windows 使用 [PowerShell 脚本](scripts/check_dll_approval.ps1)，运行 `powershell.exe -NoProfile -File "<本技能目录>\scripts\check_dll_approval.ps1" -GameDir "<游戏目录>"`。也可以使用 `pwsh`。
+- macOS 和 Linux 使用 [Bash 脚本](scripts/check_dll_approval.sh)，运行 `bash "<本技能目录>/scripts/check_dll_approval.sh" "<游戏目录>"`。需要 `xmllint` 和平台自带的 `md5` 或 `md5sum`。
+
+- 两个脚本都按 `config_player.xml` 的启用清单读取当前平台的 Client 和 Server DLL，逐个核对 `Data/approvedassemblies.xml` 中的完整路径和 MD5。脚本不可用时手动做同样的只读核对。构建、部署、热重载或用户确认后立即复查。
+- 检查返回非零退出码时，列出新增、移动、变更、缺失或无法核实的 DLL 和原因。暂停依赖该授权的客户端加载和测试，保留必要的诊断、收尾及授权操作。专服也要检查并说明结果，客户端授权记录不能证明专服已加载插件。
+- 需要授权时由用户在 MCP 表单或游戏原生弹窗确认。拒绝、取消或超时均不视为同意。不得代点、手写信任记录或绕过确认。`online: true`、`buildApprovalForm: true` 和构建成功都不能证明当前 DLL 已获授权。
+- 若 MCP 客户端会自动批准表单，不得将自动回复视为用户授权。使用 `build_mod` 或带构建的 `reload_mod` 前，先切换到需要人工确认的模式。若无法切换，在 MCP 外编译，由用户在游戏原生弹窗中确认。
+
 ## 1. 双端路由与环境选择
 
 - **路由规则**：除 `build_mod` 与 `diff_entity` 外，其余 33 个工具均支持 `target: "client" | "server"`（默认 `"client"`）。
@@ -18,9 +31,9 @@ description: >-
   - `spawn_item` 路由到专服时传 `target: "server"`，并用 `placement` 或 `containerEntityId` 指定物品落点。
 - **高频 C# 迭代优先用专服**：日常改逻辑、数值、AI、联机事件或查卸载泄漏，优先用 `target: "server"`（零客户端信任弹窗、支持 `reload_mod` 热重载）。
 - **远程客户端冷启动授权流**：
-  1. 先调用 `game_status` 确认 `buildApprovalForm: true`。
-  2. 调用 `build_mod` 并在会话表单里确认信任本次或后续构建。
-  3. 若客户端正在运行，先调用 `stop_game`，再调用 `launch_game`（或 `reload_mod` 配合 `fallback_restart: true`）应用已确认构建。
+  1. 完成第 0 节检查后，用 `game_status` 查看表单支持情况。离线时的 `approvalStatus` 和 `reason` 只辅助诊断 BarotraumaMCP 本身。
+  2. 若支持表单，检查 `build_mod` 或客户端 `reload_mod` 的授权结果。Host 已确认的构建可在下次冷启动应用。未覆盖的 DLL 或不支持表单时，走游戏原生确认流程。
+  3. 需要冷启动时，若客户端正在运行，先调用 `stop_game`，再调用 `launch_game`（或 `reload_mod` 配合 `fallback_restart: true`）。复查授权通过后再继续测试。
 
 ---
 

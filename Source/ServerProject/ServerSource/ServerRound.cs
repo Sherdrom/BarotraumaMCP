@@ -1,10 +1,32 @@
 using Barotrauma;
 using Barotrauma.Networking;
+using Barotrauma.Plugins;
+using HarmonyLib;
 
 namespace BarotraumaMCP;
 
 internal static class ServerRound
 {
+    internal static void Patch(Harmony harmony) =>
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(GameServer), nameof(GameServer.Update), [typeof(float)]),
+            transpiler: new HarmonyMethod(typeof(ServerRound), nameof(KeepEmptyRound)));
+
+    private static IEnumerable<CodeInstruction> KeepEmptyRound(IEnumerable<CodeInstruction> instructions)
+    {
+        // GameServer.Update uses connectedClients.All(...) for isCrewDown. All is true on an empty roster.
+        var code = instructions.ToList();
+        var all = Enumerable.All<Client>;
+        if (code.Where(i => i.Calls(all.Method)).ToArray() is [var check])
+            check.operand = AccessTools.DeclaredMethod(typeof(ServerRound), nameof(IsCrewDown));
+        else
+            PluginServiceProvider.GetService<IDebugConsole>().AddWarning(
+                "Could not identify the crew-down check in GameServer.Update. Empty rounds may end automatically.");
+        return code;
+    }
+
+    private static bool IsCrewDown(IEnumerable<Client> clients, Func<Client, bool> isDown) =>
+        clients.Any() && clients.All(isDown);
+
     internal static object Start(SubmarineInfo sub, string mode, string? seed)
     {
         var lobby = GameMain.NetLobbyScreen;

@@ -151,6 +151,8 @@ internal static class DedicatedChecks
                         retainedTimer = new System.Threading.Timer(RetainedCallback, null, 40, 40));
                     console.RegisterCommand("smokeai", "Read fixture NPC AI state.", CommandFlags.None, args =>
                         console.AddWarning("AI enabled=" + ((Character)Entity.FindEntityByID(ushort.Parse(args[0]))).AIController.Enabled));
+                    console.RegisterCommand("smokeroundtimer", "Read the native round-end timer.", CommandFlags.None, args =>
+                        console.AddWarning("round timer=" + GameMain.Server.EndRoundTimer));
                     console.RegisterCommand("smokescene", "Read the loaded level and a main submarine hull.", CommandFlags.None, args =>
                         console.AddWarning("scene " + GameMain.GameSession.GameMode.GetType().Name + " " + Level.Loaded.Seed + " " +
                             Hull.HullList.First(h => h.Submarine == Submarine.MainSub).ID));
@@ -316,6 +318,8 @@ internal static class DedicatedChecks
             healthNow.GetProperty("localCharacterId").ValueKind == JsonValueKind.Null && healthNow.GetProperty("clientCount").GetInt32() == 0 &&
             clients.GetProperty("count").GetInt32() == 0 && clients.GetProperty("clients").GetArrayLength() == 0,
             "live dedicated round reports multiplayer health and actual empty roster");
+        Program.Check(await Probe("smokeroundtimer", "round timer=") == "round timer=0",
+            "empty dedicated server does not start the crew-down countdown");
         Task<JsonElement> Metrics(string action, bool reset = false, int limit = 20) =>
             rpc.Value("network_metrics", new { target = "server", action, reset, limit });
         async Task<string[]> NetworkHooks()
@@ -526,7 +530,10 @@ internal static class DedicatedChecks
         await rpc.Value("control_character", new { target = "server", characterId, action = "shoot", targetEntityId = buddyId, shots = 1 });
         var step = await rpc.Value("step_frames", new { target = "server", frames = 3 });
         Program.Check(step.GetProperty("frames").GetInt32() == 3 && Math.Abs(step.GetProperty("roundTime").GetDouble() - paused.GetProperty("roundTime").GetDouble() - 3 / 60.0) < 0.002, "dedicated pause and three fixed world updates");
-        await rpc.Value("step_frames", new { target = "server", frames = 40 });
+        var burst = await rpc.Value("step_frames", new { target = "server", frames = 40, accelerated = true });
+        Program.Check(burst.GetProperty("paused").GetBoolean() &&
+            Math.Abs(burst.GetProperty("roundTime").GetDouble() - step.GetProperty("roundTime").GetDouble() - 40 / 60.0) < 0.002,
+            "accelerated dedicated step preserves fixed round time");
         var metrics = await rpc.Value("combat_metrics", new { target = "server", action = "stop" });
         Program.Check(metrics.GetProperty("shotsFired").GetInt32() >= 1, "server control_character aimed and fired a projectile");
         await rpc.Value("control_character", new { target = "server", action = "clear" });

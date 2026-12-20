@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Barotrauma;
 using Barotrauma.Items.Components;
@@ -97,7 +98,7 @@ internal static class Sandbox
             string species = a.Text("species"), team = a.Text("team", "None");
             if (team is not ("FriendlyNPC" or "None" or "Team1")) throw new ArgumentException("Unknown team.");
             if (CharacterPrefab.FindBySpeciesName(species.ToIdentifier()) == null) throw new ApiError(404, "Unknown species.");
-            var c = Character.Create(species.ToIdentifier(), position, Guid.NewGuid().ToString("N"));
+            var c = CreateCharacter(species.ToIdentifier(), position, Guid.NewGuid().ToString("N"));
             if (c == null) throw new ApiError(409, "Character creation failed.");
             c.TeamID = Enum.Parse<CharacterTeamType>(team);
             return new { id = c.ID, name = c.Name, species = c.SpeciesName.Value, team, position = Inspect.XY(c.WorldPosition) };
@@ -223,5 +224,29 @@ internal static class Sandbox
         string root = roots.FirstOrDefault(r => input.StartsWith(r + Path.DirectorySeparatorChar, comparison))
             ?? throw new ArgumentException("sub_path must be inside the game directory or temp directory.");
         return Paths.Within(root, Path.GetRelativePath(root, input));
+    }
+
+    // Barotrauma 1.15.40.0 appended an optional parameter to Character.Create; resolve at runtime to stay binary-compatible across 1.15.x.
+    private static readonly (MethodInfo Method, object?[] Defaults) CreateCharacterMethod = ResolveCreateCharacter();
+
+    private static (MethodInfo, object?[]) ResolveCreateCharacter()
+    {
+        var method = typeof(Character).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name == nameof(Character.Create) &&
+                m.GetParameters() is { Length: >= 3 } p &&
+                p[0].ParameterType == typeof(Identifier) &&
+                p[1].ParameterType == typeof(Vector2) &&
+                p[2].ParameterType == typeof(string) &&
+                p.Skip(3).All(x => x.HasDefaultValue));
+        return (method, method.GetParameters().Select(p => p.DefaultValue).ToArray());
+    }
+
+    private static Character? CreateCharacter(Identifier species, Vector2 position, string seed)
+    {
+        var args = (object?[])CreateCharacterMethod.Defaults.Clone();
+        args[0] = species;
+        args[1] = position;
+        args[2] = seed;
+        return (Character?)CreateCharacterMethod.Method.Invoke(null, BindingFlags.DoNotWrapExceptions, null, args, null);
     }
 }

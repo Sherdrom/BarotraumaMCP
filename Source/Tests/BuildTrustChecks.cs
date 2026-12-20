@@ -27,16 +27,41 @@ internal sealed partial class HostClient
         var args = new { mod = "Example" };
         int revision = 0;
         void Edit() => File.WriteAllText(source, $"public class Example {{ public const int Version = {++revision}; }}");
+        async Task CheckSupport(string version, object capabilities, bool expected)
+        {
+            using var probe = new HostClient(host, game, port);
+            await probe.Handshake(version, capabilities);
+            Program.Check((await probe.Value("game_status")).GetProperty("buildApprovalForm").GetBoolean() == expected,
+                $"{version} form support {expected} for {JsonSerializer.Serialize(capabilities)}");
+        }
+        foreach (string version in new[] { "2025-06-18", "2025-11-25" })
+        {
+            await CheckSupport(version, new { elicitation = new { } }, true);
+            await CheckSupport(version, new { elicitation = new { form = new { } } }, true);
+            await CheckSupport(version, new { elicitation = new { url = new { } } }, false);
+            await CheckSupport(version, new { elicitation = new { form = true } }, false);
+            await CheckSupport(version, new { }, false);
+        }
+        var codex = new { elicitation = new { form = new { }, url = new { } } };
+        await CheckSupport("2025-03-26", codex, false);
+        await CheckSupport("2024-11-05", codex, false);
         using var client = new HostClient(host, game, port);
-        await client.Handshake("2025-11-25", new { elicitation = new { form = new { } } });
-        Program.Check((await client.Value("game_status")).GetProperty("buildApprovalForm").GetBoolean(), "client advertises remote build approval");
+        await client.Handshake("2025-06-18", codex);
+        Program.Check((await client.Value("game_status")).GetProperty("buildApprovalForm").GetBoolean(), "Codex form and URL handshake enables build approval");
         int prompts = 0;
-        string action = "decline", scope = "仅信任本次构建";
+        string action = "decline";
+        string? scope = "once";
         bool replaceBeforeAnswer = false;
         client.OnConfirmation = async packet =>
         {
             prompts++;
             var p = packet.GetProperty("params");
+            var schema = p.GetProperty("requestedSchema");
+            var field = schema.GetProperty("properties").GetProperty("scope");
+            Program.Check(schema.GetProperty("required").EnumerateArray().Single().ValueEquals("scope") &&
+                field.GetProperty("enum").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["once", "always"]) &&
+                field.GetProperty("enumNames").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["仅信任本次构建", "信任此项目后续构建的下列 DLL"]) &&
+                !field.TryGetProperty("default", out _), "stable scope values with Chinese labels and no default");
             Program.Check(p.GetProperty("message").GetString()!.Contains(project) &&
                 p.GetProperty("message").GetString()!.Contains(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dll)))),
                 "confirmation shows the build project and exact SHA-256");
@@ -52,8 +77,16 @@ internal sealed partial class HostClient
             Program.Check(result.GetProperty("exitCode").GetInt32() == 0 && result.GetProperty("approval").GetString()!.Contains("Not authorized") &&
                 !File.Exists(state) && File.ReadAllText(native) == original, reply + " and unrelated response cannot grant trust");
         }
-        Edit();
         action = "accept";
+        foreach (string? invalid in new string?[] { null, "approve", "信任此项目后续构建的下列 DLL" })
+        {
+            scope = invalid;
+            var result = await client.Value("build_mod", args);
+            Program.Check(result.GetProperty("approval").GetString()!.Contains("Not authorized") &&
+                !File.Exists(state) && File.ReadAllText(native) == original, "accept without a valid scope cannot grant trust");
+        }
+        scope = "once";
+        Edit();
         replaceBeforeAnswer = true;
         await client.Value("build_mod", args);
         Program.Check(!File.Exists(state), "changed DLL while user decides cannot receive a receipt");
@@ -75,13 +108,14 @@ internal sealed partial class HostClient
             !XElement.Load(state).HasElements, "cold launch merges only the approved version and retains unrelated entries");
 
         Edit();
-        scope = "信任此项目后续构建的下列 DLL";
+        scope = "always";
         await client.Value("build_mod", args);
+        int beforeRenewal = prompts;
         using var reopened = new HostClient(host, game, port);
         await reopened.Handshake("2025-06-18", new { elicitation = new { } });
         Edit();
         var renewed = await reopened.Value("build_mod", args);
-        Program.Check(prompts == 6 && renewed.GetProperty("approval").GetString()!.Contains("Authorized"), "remembered project renews only its known DLL after Host restart");
+        Program.Check(prompts == beforeRenewal && renewed.GetProperty("approval").GetString()!.Contains("Authorized"), "remembered project renews only its known DLL after Host restart");
         await reopened.Call("launch_game");
         Program.Check(Saved() == Convert.ToHexString(MD5.HashData(File.ReadAllBytes(dll))), "renewal uses current compiled bytes");
 
@@ -96,7 +130,7 @@ internal sealed partial class HostClient
         action = "decline";
         Edit();
         await client.Value("build_mod", args);
-        Program.Check(prompts == 7 && !File.ReadAllText(state).Contains("extra.dll"), "new deployed DLL requires fresh user consent on a trusted project");
+        Program.Check(prompts == beforeRenewal + 1 && !File.ReadAllText(state).Contains("extra.dll"), "new deployed DLL requires fresh user consent on a trusted project");
 
         File.AppendAllText(project, "invalid XML");
         string prior = File.ReadAllText(state);

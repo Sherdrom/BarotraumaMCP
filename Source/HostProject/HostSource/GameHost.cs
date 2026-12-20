@@ -214,6 +214,8 @@ internal sealed class GameHost : IDisposable
             case "interact_ui":
                 var ui = await Request(name, a);
                 return Json(ui, ui.TryGetProperty("error", out _));
+            case "step_frames" when !server && a.Flag("accelerated"):
+                throw new ArgumentException("Accelerated stepping requires an empty dedicated server.");
             case "pause_game": case "step_frames": case "control_character": case "get_perf_stats": case "combat_metrics":
                 return Json(await Request(name, a));
             case "capture_screenshot":
