@@ -97,7 +97,7 @@ internal sealed class LocalGame(bool server, string platform)
                     : (hashes.Values.Any(Matches) ? "Moved" : "New");
                 if (status == "Approved") continue;
                 string change = status switch { "Modified" => "has changed", "Moved" => "has moved", _ => "has not been approved" };
-                return (status, $"{Path.GetFileName(path)} {change}. Confirm the plugin approval prompt in the game window.");
+                return (status, $"{Path.GetFileName(path)} {change}. Use approve_dlls and cold restart via MCP, or confirm the plugin approval prompt in the game window.");
             }
             return ("Approved", reason);
         }
@@ -107,12 +107,16 @@ internal sealed class LocalGame(bool server, string platform)
         }
     }
 
-    internal async Task Launch(Action? beforeLaunch = null)
+    internal async Task Launch(Func<Task>? beforeLaunch = null)
     {
         if (Pids().Length > 0) return;
         string exe = Path.Combine(Dir, BinaryName);
         if (!File.Exists(exe)) throw new FileNotFoundException("Missing game executable.", exe);
-        if (!server) beforeLaunch?.Invoke();
+        if (!server && beforeLaunch != null)
+        {
+            await beforeLaunch();
+            if (Pids().Length > 0) return;
+        }
         if (platform == "Mac" && !server)
         {
             string app = Path.GetFullPath(Path.Combine(Dir, "../.."));

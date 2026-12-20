@@ -198,8 +198,10 @@ internal sealed class GameHost : IDisposable
                     var (approvalStatus, reason) = game.DiagnoseOffline(pids.Length > 0, ex);
                     return Json(new { running = pids.Length > 0, pids, online = false, buildApprovalForm = trust.SupportsPrompt, approvalStatus, reason });
                 }
+            case "approve_dlls":
+                return Json(await trust.ApproveDeployed(a.Text("action") == "check", token));
             case "launch_game":
-                await game.Launch(trust.BeforeClientLaunch);
+                await game.Launch(() => trust.BeforeClientLaunch(token));
                 int wait = a.Int("wait_ready_seconds", 0, 0, 60);
                 return Json(new { launchRequested = true, health = wait == 0 ? (JsonElement?)null : await WaitReady(wait) });
             case "stop_game":
@@ -314,14 +316,14 @@ internal sealed class GameHost : IDisposable
             (ex is IOException or OperationCanceledException || ex is HttpRequestException { StatusCode: >= HttpStatusCode.InternalServerError } ||
              (!server && ex is HttpRequestException { StatusCode: HttpStatusCode.Conflict } &&
               ex.Message.Contains("Confirm the updated plugin", StringComparison.Ordinal) &&
-              trust.HasPendingBuild(folder))))
+              trust.HasPendingApproval(folder))))
         {
             // Recheck the process identity before acting on a different or stale loopback service.
             var current = game.Pids();
             if (current.Any(pid => pid != originalPid)) throw new InvalidOperationException("The client process changed during reload.", ex);
             if (current.Length > 0) await Stop();
             try { if (project != null && build == null) build = await trust.Build(folder, project, "Debug", token); }
-            finally { await game.Launch(trust.BeforeClientLaunch); }
+            finally { await game.Launch(() => trust.BeforeClientLaunch(token)); }
             var ready = await WaitReady(60, mainMenu: true);
             var after = await Request("list_mods", new { });
             bool loaded = after.GetProperty("plugins").EnumerateArray().Any(p => p.GetProperty("path").GetString() == folder);

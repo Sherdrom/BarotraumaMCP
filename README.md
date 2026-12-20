@@ -25,11 +25,19 @@
 启用步骤：
 1. 确保本机已安装 **.NET 8 及以上运行时或 SDK**（`dotnet --info` 可用）。
 2. 启动 Barotrauma，在主菜单 **模组 (Mods)** 中勾选 **BarotraumaMCP** 并应用。
-3. 首次加载客户端原生 C# 插件时，按游戏弹窗点击**允许 / 确认**完成授权。
+3. 已启用的原生 C# 插件可以直接在 Agent 内确认。首次在游戏菜单启用模组并立即应用时，也可以使用游戏原生确认框。
 
-远程开发时，先调用 `game_status`。`buildApprovalForm: true` 只表示本次连接支持远程确认。更新 MCPHost 后，重新连接 `barotrauma` 服务才能重新协商表单能力。已在运行的 Host 不会自动载入新 DLL。
+#### 在 Agent 内授权已有 DLL
 
-在 T3 Code 中，请使用需要人工审批的模式。Full Access 可能自动回复单次批准，Host 无法从回复中区分自动批准与手动点击。使用此模式时，请在 MCP 外编译，由游戏原生弹窗确认。
+更新 MCPHost 后，重新连接 `barotrauma` 服务。确认工具列表中有 `approve_dlls`，并通过 `game_status` 检查 `buildApprovalForm: true`。该字段只表示连接支持表单。请使用需要人工确认的客户端模式。T3 Code 的 Full Access 可能自动批准表单，Host 无法区分自动批准与手动点击。
+
+1. 调用 `approve_dlls {"action":"check"}` 只读检查。Host 按 `config_player.xml` 的启用清单核对当前平台的 Client 和 Server DLL，包括主程序集和额外程序集。外部编译、版本库拉取、复制和创意工坊更新都无需重新构建。
+2. 调用 `approve_dlls {"action":"request"}`，在一张表单中核对新增、移动和变更文件的完整路径与 SHA-256。确认仅适用于列出的版本。缺失文件、越界路径和符号链接不能授权。带 `assemblies.sig` 的包列在 `nativeVerification` 中，由游戏验证签名。
+3. `Approved` 表示已合并到 `Data/approvedassemblies.xml`。游戏正在运行或仍有已确认的构建等待应用时，返回 `PendingColdLaunch`。若游戏正在运行，先正常 `stop_game`，再用 `launch_game` 冷启动客户端。Host 会重读清单并复核哈希。完成后用 `check` 复查，`UpToDate` 表示已全部匹配。
+
+也可直接用 `launch_game` 冷启动客户端。支持表单时，Host 在启动前应用已确认的构建，遇到其余待授权 DLL 会先在会话内询问。拒绝、取消或两分钟超时会中止这次启动。专服不触发此检查。直接从 Steam 启动或连接不支持表单时，仍使用游戏原生确认。
+
+#### 通过 Host 构建时授权
 
 调用 `build_mod` 时，当本机 SDK 编译的 DLL 与模组清单中当前平台的部署文件吻合且内容发生变化，Host 会在会话里列出项目、DLL 路径和 SHA-256。你可以选择：
 
@@ -37,9 +45,9 @@
 - **信任此项目后续构建的下列 DLL**（返回 `always`）。同一构建项目再次产出这些 DLL 时自动续批。新增 DLL 路径或改用另一个构建项目时重新询问。
 - **拒绝或取消**。Host 不登记这次授权。两分钟内没有回应也按取消处理。
 
-授权后，通过 `launch_game` 冷启动图形客户端，Host 会重新核对文件并合并到游戏的 `Data/approvedassemblies.xml`。已经打开游戏时，先使用 `stop_game`。`reload_mod` 的客户端构建走同一确认流程，允许 `fallback_restart: true` 时可以冷启应用已确认的构建。直接从 Steam 启动、客户端不支持表单、外部编译或 DLL 与编译记录不符时，使用游戏原有的确认流程。
+构建授权在下次通过 `launch_game` 冷启动客户端时复核并应用。`reload_mod` 的客户端构建走同一确认流程，允许 `fallback_restart: true` 时可以冷启应用已确认的构建。
 
-Host 在本机游戏目录的 `Data/barotraumamcp-build-trust.xml` 保存项目授权和等待冷启动的构建哈希。关闭 Host 后移除对应的 `Assembly` 条目即可撤销后续自动续批。游戏已经批准的具体版本由游戏自己的信任记录管理。
+Host 在本机游戏目录的 `Data/barotraumamcp-build-trust.xml` 保存项目授权和等待冷启动的哈希。关闭 Host 后移除对应的 `Assembly` 条目即可撤销后续自动续批。`Deployed` 只记录待应用的已部署文件路径和 SHA-256，不授予续批权限。游戏已经批准的具体版本由游戏自己的信任记录管理。
 
 ### 2. 配置 AI 客户端（MCP）
 
@@ -191,7 +199,7 @@ dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-server
 
 ## 双端路由说明
 
-35 个工具中，33 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 在 Host 本地执行，`diff_entity` 同时读取两端，这两个工具均不接受 `target`。
+36 个工具中，33 个可通过 `target: "client" | "server"` 选择目标，默认 `"client"`。`build_mod` 和 `approve_dlls` 在 Host 本地执行，`diff_entity` 同时读取两端，这三个工具均不接受 `target`。
 
 - `target: "client"`：操作本地图形客户端（MCP 端口 `27095`）。
 - `target: "server"`：操作本地无头 `DedicatedServer`（端口 `27096`）。服务端 `mainMenu: true` 表示位于联机大厅；调用仅限图形客户端的 3 个工具（`capture_screenshot`、`inspect_ui`、`interact_ui`）会直接返回 `409`。
@@ -199,7 +207,7 @@ dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-server
 
 ---
 
-## 工具一览（共 35 个）
+## 工具一览（共 36 个）
 
 ### 进程、构建与热重载
 
@@ -207,6 +215,7 @@ dotnet build Source/BarotraumaMCP.sln -p:NuGetAudit=false --disable-build-server
 | --- | --- |
 | `game_status` | 查询目标进程 PID、插件在线状态、当前画面、回合状态和待读日志数。`health` 带有 `isMultiplayer`、`connecting`、`connected`、`localCharacterId` 和 `clientCount`。客户端完成原生握手后 `connected` 为真，专服实例就绪时该值为真，专服的本地角色 ID 恒为 `null`。插件离线时返回审批诊断（`Disabled`/`New`/`Moved`/`Modified`/`Approved`） |
 | `launch_game` | 跨平台启动本地图形客户端或 `DedicatedServer`。`wait_ready_seconds` 默认 `0`，最长等待 `60` 秒 |
+| `approve_dlls` | `action: "check"` 只读核对已启用 DLL，`action: "request"` 通过 MCP 表单确认当前版本。无需编译或启动游戏 |
 | `stop_game` | 向选定进程发送正常退出请求（在线服务端走原生 `quit`，macOS 走 AppKit、Windows 走 `CloseMainWindow`、Linux 走 `SIGTERM`），最多等待 20 秒确认退出 |
 | `read_crash_logs` | 读取最新的客户端 `crashreport*.log` 或服务端 `servercrashreport*.log`（按修改时间倒序）。`limit` 默认 `3`，`max_chars` 默认 `12000` |
 | `build_mod` | 省略 `project` 时自动查找 `LocalMods/<mod>` 内唯一的 `.csproj`。显式 `project` 接受 Mod 内的 `.csproj`、`.sln` 或 `.slnf` 相对路径，拒绝越界和符号链接。`configuration` 支持 `Debug`/`Release`，限时 120 秒 |

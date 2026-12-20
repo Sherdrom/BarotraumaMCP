@@ -43,7 +43,7 @@ internal static class Catalog
         string name = tool.GetProperty("name").GetString()!;
         var spec = tool.GetProperty("inputSchema");
         var properties = spec.GetProperty("properties").EnumerateObject().ToDictionary(p => p.Name, p => (object)p.Value);
-        if (name is not ("build_mod" or "diff_entity")) properties["target"] = name == "spawn_item"
+        if (name is not ("build_mod" or "approve_dlls" or "diff_entity")) properties["target"] = name == "spawn_item"
             ? Choice("client", "server", "world", "player_hand", "player_inventory") : Choice("client", "server");
         return new { name, description = tool.GetProperty("description"), inputSchema = new { type = "object", properties,
             required = spec.GetProperty("required"), additionalProperties = false } };
@@ -72,7 +72,8 @@ internal static class Catalog
             [Schema(new { id = Id, position_tolerance = Tolerance }, "id"), Schema(new { ids = SyncIds, position_tolerance = Tolerance }, "ids"),
              Schema(new { scope = ScanScope, limit = ScanLimit, position_tolerance = Tolerance })])),
         Tool("game_status", "Check the selected process and plugin health, screen, round, multiplayer connection, client count and unread console count.", new { }),
-        Tool("launch_game", "Launch the local client or dedicated server. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
+        Tool("launch_game", "Launch the local client or dedicated server. Client cold start requests MCP confirmation for unapproved enabled DLLs when forms are supported. Optionally wait for plugin health (default 0 seconds).", new { wait_ready_seconds = Int(0, 60) }),
+        Tool("approve_dlls", "Check or request user confirmation for current versions of new, moved or modified enabled DLLs on disk, including client and server DLLs. No build or game required. While running, approved versions are applied on the next client cold launch via MCP.", new { action = Choice("check", "request") }, "action"),
         Tool("stop_game", "Request normal application termination and confirm exit.", new { }),
         Tool("read_crash_logs", "Read the newest crashreport logs, bounded per file.", new { limit = Int(1, 10), max_chars = Int(1, 65536) }),
         Tool("build_mod", "Build a .csproj, .sln or .slnf in a trusted LocalMods folder. Without project, exactly one .csproj is required.", new { mod = Text, project = Text, configuration = Choice("Debug", "Release") }, "mod"),
@@ -143,7 +144,7 @@ internal static class Catalog
         var tool = Array.Find(Tools, t => t.GetProperty("name").ValueEquals(name));
         if (tool.ValueKind == JsonValueKind.Undefined) throw new ArgumentException("Unknown tool: " + name);
         bool server = false;
-        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("target", out var target) && name is not ("build_mod" or "diff_entity"))
+        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty("target", out var target) && name is not ("build_mod" or "approve_dlls" or "diff_entity"))
         {
             if (target.ValueKind != JsonValueKind.String) throw new ArgumentException("Invalid target");
             server = target.ValueEquals("server");
