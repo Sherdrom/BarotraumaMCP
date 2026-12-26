@@ -100,7 +100,27 @@ internal sealed partial class HostClient
 
         Edit();
         await client.Value("build_mod", args);
+        string config = Path.Combine(game, "config_player.xml");
+        File.WriteAllText(config, "<config><contentpackages><regularpackages><package path='LocalMods/Example/filelist.xml'/></regularpackages></contentpackages></config>");
+        string extraPath = Path.Combine(mod, "external.dll");
+        File.WriteAllBytes(extraPath, [3, 4, 5]);
+        string oneDll = File.ReadAllText(manifest);
+        File.WriteAllText(manifest, oneDll.Replace("</PluginInfos>", "<ExtraAssemblyInfo assemblypath='%ModDir%/external.dll'/></PluginInfos>"));
+        var buildPrompt = client.OnConfirmation;
+        client.OnConfirmation = async packet =>
+        {
+            string message = packet.GetProperty("params").GetProperty("message").GetString()!;
+            Program.Check(message.Contains(extraPath) && !message.Contains(dll), "mixed request excludes an already confirmed build");
+            await client.Send(new { jsonrpc = "2.0", id = packet.GetProperty("id"), result = new { action = "accept", content = new { scope = "once" } } });
+        };
+        var mixed = await client.Value("approve_dlls", new { action = "request" });
+        Program.Check(mixed.GetProperty("status").ValueEquals("PendingColdLaunch") && File.ReadAllText(native).Contains("external.dll") &&
+            !File.ReadAllText(native).Contains("Example.dll") && XElement.Load(state).Elements("Assembly").Count() == 1,
+            "offline external approval preserves pending build receipt and its cold launch validation");
+        client.OnConfirmation = buildPrompt;
         await client.Call("launch_game");
+        File.WriteAllText(manifest, oneDll);
+        File.Delete(config);
         string key = dll.Replace(Path.DirectorySeparatorChar, '/');
         string Saved() => (string)XElement.Load(native).Elements().Single(e => (string?)e.Attribute("filePath") == key).Attribute("hash")!;
         Program.Check(Saved() == Convert.ToHexString(MD5.HashData(File.ReadAllBytes(dll))) &&

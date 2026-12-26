@@ -25,7 +25,7 @@ internal sealed class UserConfirmation(Action<object> write)
 
     private const string Once = "once";
     internal const string Always = "always";
-    internal async Task<string?> Ask(string message, CancellationToken cancellation)
+    internal async Task<string?> Ask(string message, CancellationToken cancellation, bool allowRenewal = true)
     {
         cancellation.ThrowIfCancellationRequested();
         string id = "trust-" + Guid.NewGuid().ToString("N");
@@ -36,13 +36,14 @@ internal sealed class UserConfirmation(Action<object> write)
             write(new { jsonrpc = "2.0", id, method = "elicitation/create", @params = new { message,
                 requestedSchema = new { type = "object", required = new[] { "scope" },
                     properties = new { scope = new { type = "string", title = "授权范围",
-                        @enum = new[] { Once, Always }, enumNames = new[] { "仅信任本次构建", "信任此项目后续构建的下列 DLL" } } } } } });
+                        @enum = allowRenewal ? new[] { Once, Always } : new[] { Once },
+                        enumNames = allowRenewal ? new[] { "仅信任本次构建", "信任此项目后续构建的下列 DLL" } : new[] { "仅信任列出的当前 DLL 版本" } } } } } });
             var result = await reply.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellation);
             if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("action", out var action) &&
                 action.ValueKind == JsonValueKind.String && action.ValueEquals("accept") &&
                 result.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object &&
                 content.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.String &&
-                scope.GetString() is Once or Always) return scope.GetString();
+                (scope.ValueEquals(Once) || (allowRenewal && scope.ValueEquals(Always)))) return scope.GetString();
             return null;
         }
         catch (TimeoutException) { return null; }

@@ -96,6 +96,7 @@ internal static class Program
             }
             finally { sleeper.StandardInput.Close(); if (!sleeper.WaitForExit(3000)) sleeper.Kill(); }
         }
+        HostClient.CheckDeployedDlls(host, scratch, port, fixture).GetAwaiter().GetResult();
         rpc.Fails("list_mods", new { }, "offline").Wait();
         File.WriteAllText("crashreport-old.log", "older");
         File.SetLastWriteTimeUtc("crashreport-old.log", DateTime.UtcNow.AddDays(-1));

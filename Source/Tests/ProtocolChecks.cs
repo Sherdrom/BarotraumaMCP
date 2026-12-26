@@ -86,7 +86,7 @@ internal sealed partial class HostClient : IDisposable
         var names = list.GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).Order().ToArray();
         const string expected = "game_status launch_game stop_game read_crash_logs build_mod reload_mod get_console_logs list_mods list_harmony_patches inspect_prefab inspect_entity set_component_field capture_screenshot inspect_ui start_sub_test end_round run_console_command spawn_item spawn_character set_character_state set_hull_state cleanup_entities plugin_unload plugin_load";
         const string phaseTwo = "pause_game step_frames control_character get_perf_stats combat_metrics interact_ui";
-        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity diagnose_unload network_metrics profile_runtime").Split(' ').Order()), "all 35 dev tool schemas advertised");
+        Program.Check(names.SequenceEqual((expected + " " + phaseTwo + " multiplayer diff_entity diagnose_unload network_metrics profile_runtime approve_dlls").Split(' ').Order()), "all 36 dev tool schemas advertised");
         Program.Check(list.GetProperty("tools").EnumerateArray().All(t =>
         {
             var schema = t.GetProperty("inputSchema");
@@ -125,7 +125,7 @@ internal sealed partial class HostClient : IDisposable
             "inspection, log search and round parameters are present in the public schemas");
         foreach (var tool in list.GetProperty("tools").EnumerateArray())
         {
-            if (tool.GetProperty("name").GetString() is "build_mod" or "diff_entity")
+            if (tool.GetProperty("name").GetString() is "build_mod" or "approve_dlls" or "diff_entity")
             {
                 Program.Check(!tool.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("target", out _), tool.GetProperty("name") + " has no target");
                 continue;
@@ -136,6 +136,11 @@ internal sealed partial class HostClient : IDisposable
             Program.Check(targets.EnumerateArray().Select(v => v.GetString()).SequenceEqual(expectedTargets), tool.GetProperty("name") + " target schema");
         }
         await Fails("diff_entity", new { id = 1, target = "server" }, "target");
+        Program.Check(Choices(Properties("approve_dlls"), "action", "check", "request"), "deployed DLL check and request actions");
+        await Fails("approve_dlls", new { action = "request", target = "server" }, "target");
+        await Fails("approve_dlls", new { action = "request", approved = true }, "approved");
+        await Fails("approve_dlls", new { action = "request", path = "/custom.dll" }, "path");
+        await Fails("approve_dlls", new { action = "always" }, "action");
         await Fails("diff_entity", new { id = 1, ids = new[] { 1 } }, "combination");
         var scan = Properties("diff_entity");
         var network = Properties("network_metrics");

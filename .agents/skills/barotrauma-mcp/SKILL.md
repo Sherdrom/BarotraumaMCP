@@ -10,7 +10,7 @@ description: >-
 
 # BarotraumaMCP 配套工作流指南
 
-本技能用于指导通过 `barotrauma` MCP 服务（35 个工具，支持 Client 与 DedicatedServer 双端）高效完成 Barotrauma 1.15+ 模组开发、联机测试与疑难诊断。
+本技能用于指导通过 `barotrauma` MCP 服务（36 个工具，支持 Client 与 DedicatedServer 双端）高效完成 Barotrauma 1.15+ 模组开发、联机测试与疑难诊断。
 
 ## 0. 每次调用前检查 DLL 授权
 
@@ -21,19 +21,20 @@ description: >-
 
 - 两个脚本都按 `config_player.xml` 的启用清单读取当前平台的 Client 和 Server DLL，逐个核对 `Data/approvedassemblies.xml` 中的完整路径和 MD5。脚本不可用时手动做同样的只读核对。构建、部署、热重载或用户确认后立即复查。
 - 检查返回非零退出码时，列出新增、移动、变更、缺失或无法核实的 DLL 和原因。暂停依赖该授权的客户端加载和测试，保留必要的诊断、收尾及授权操作。专服也要检查并说明结果，客户端授权记录不能证明专服已加载插件。
-- 需要授权时由用户在 MCP 表单或游戏原生弹窗确认。拒绝、取消或超时均不视为同意。不得代点、手写信任记录或绕过确认。`online: true`、`buildApprovalForm: true` 和构建成功都不能证明当前 DLL 已获授权。
-- 若 MCP 客户端会自动批准表单，不得将自动回复视为用户授权。使用 `build_mod` 或带构建的 `reload_mod` 前，先切换到需要人工确认的模式。若无法切换，在 MCP 外编译，由用户在游戏原生弹窗中确认。
+- 已启用 DLL 新增、移动或变更时，优先在 Agent 会话内用 `approve_dlls {"action":"request"}` 请求用户确认。适用于外部构建、Git 更新、复制、创意工坊更新和 MCP 自身插件，无需重编译或打开游戏窗口。仅限当次列出的路径与版本。缺失、越界、签名需原生验证或无法核实的文件另行报告。
+- 只接受用户亲自操作的 MCP 表单或游戏原生确认。拒绝、取消或超时后停止相关加载，不自动重复申请。不得代点、手写信任记录或绕过确认。`online: true`、`buildApprovalForm: true` 和构建成功都不能证明当前 DLL 已获授权。
+- 若客户端会自动批准表单，先切换到需要人工审批的连接。切换前仅使用只读检查和不会触发授权的操作，避免请求授权、构建以及存在未授权 DLL 时的客户端冷启动。
 
 ## 1. 双端路由与环境选择
 
-- **路由规则**：除 `build_mod` 与 `diff_entity` 外，其余 33 个工具均支持 `target: "client" | "server"`（默认 `"client"`）。
+- **路由规则**：除 `build_mod`、`approve_dlls` 与 `diff_entity` 外，其余 33 个工具均支持 `target: "client" | "server"`（默认 `"client"`）。
   - 仅图形客户端支持：`capture_screenshot`、`inspect_ui`、`interact_ui`、`multiplayer` 的 `connect`/`disconnect`（专服调用返回 `409`）。
   - `spawn_item` 路由到专服时传 `target: "server"`，并用 `placement` 或 `containerEntityId` 指定物品落点。
 - **高频 C# 迭代优先用专服**：日常改逻辑、数值、AI、联机事件或查卸载泄漏，优先用 `target: "server"`（零客户端信任弹窗、支持 `reload_mod` 热重载）。
 - **远程客户端冷启动授权流**：
-  1. 完成第 0 节检查后，用 `game_status` 查看表单支持情况。离线时的 `approvalStatus` 和 `reason` 只辅助诊断 BarotraumaMCP 本身。
-  2. 若支持表单，检查 `build_mod` 或客户端 `reload_mod` 的授权结果。Host 已确认的构建可在下次冷启动应用。未覆盖的 DLL 或不支持表单时，走游戏原生确认流程。
-  3. 需要冷启动时，若客户端正在运行，先调用 `stop_game`，再调用 `launch_game`（或 `reload_mod` 配合 `fallback_restart: true`）。复查授权通过后再继续测试。
+  1. 完成第 0 节检查后，用 `game_status` 查看表单支持情况。离线时的 `approvalStatus` 和 `reason` 只辅助诊断 BarotraumaMCP 本身。缺少 `approve_dlls` 时先核对 Host 部署版本并重新连接 MCP 服务。
+  2. 用 `approve_dlls {"action":"check"}` 只读查看待确认文件。已有表单支持时，用 `approve_dlls {"action":"request"}` 一次申请本批 DLL。`Approved` 表示已写入游戏信任记录，`PendingColdLaunch` 表示正在运行的客户端需冷启动。已获构建授权的文件可直接冷启动复核。不要仅因 DLL 已存在或来自外部构建就要求用户去游戏窗口确认。
+  3. 需要冷启动时，若客户端正在运行，先正常 `stop_game`，再 `launch_game`。支持表单时，客户端冷启动也会主动询问未覆盖的 DLL。完成后立即复查第 0 节脚本，确认通过再继续测试。客户端确实不支持表单时，保留游戏原生确认途径。
 
 ---
 

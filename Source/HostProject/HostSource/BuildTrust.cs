@@ -4,7 +4,7 @@ using System.Xml.Linq;
 
 namespace BarotraumaMCP;
 
-internal sealed class BuildTrust(LocalGame game, UserConfirmation confirmation)
+internal sealed partial class BuildTrust(LocalGame game, UserConfirmation confirmation)
 {
     // Hash the compiler's intermediate DLL, before a project's deployment targets copy it.
     private const string Collect = """
@@ -36,32 +36,36 @@ internal sealed class BuildTrust(LocalGame game, UserConfirmation confirmation)
         return Paths.Within(game.Dir, relative);
     }
 
-    private IEnumerable<string> Assemblies(string folder)
+    private IEnumerable<string> Assemblies(string folder, string? enabledList = null)
     {
-        string? Resolve(string? raw)
+        string Resolve(string? raw)
         {
-            if (raw == null) return null;
+            if (string.IsNullOrWhiteSpace(raw)) throw new InvalidDataException("Missing plugin path in " + folder);
             raw = raw.Replace('\\', '/');
             string path = raw.StartsWith("%ModDir%/", IgnoreCase) ? raw[9..] :
                 Path.GetRelativePath(folder, Path.GetFullPath(raw, game.Dir));
             if (path.Split('/', '\\').Any(part => Path.IsPathRooted(part) || (OperatingSystem.IsWindows() && part.Contains(':'))))
                 throw new ArgumentException("Expected a path inside the mod.");
-            return Inside(Paths.Within(folder, path));
+            string resolved = Paths.Within(folder, path);
+            return enabledList == null ? Inside(resolved) : resolved;
         }
-        string list = Inside(Path.Combine(folder, "filelist.xml"));
-        if (!File.Exists(list) || File.Exists(Path.Combine(folder, "assemblies.sig"))) yield break;
+        string list = enabledList ?? Inside(Path.Combine(folder, "filelist.xml"));
+        if ((enabledList == null && !File.Exists(list)) || File.Exists(Path.Combine(folder, "assemblies.sig"))) yield break;
         foreach (var plugin in XDocument.Load(list).Root!.Elements().Where(e => e.Name.LocalName.Equals("PluginInfo", IgnoreCase)))
         {
-            string? manifest = Resolve(Attr(plugin, "file"));
-            if (!File.Exists(manifest)) continue;
+            string manifest = Resolve(Attr(plugin, "file"));
             foreach (var entry in XDocument.Load(manifest).Root!.Elements())
             {
                 if (!entry.Name.LocalName.Equals("MainAssemblyInfo", IgnoreCase) &&
                     !entry.Name.LocalName.Equals("ExtraAssemblyInfo", IgnoreCase)) continue;
-                if (Enum.TryParse<Platforms>(Attr(entry, "platforms"), true, out var platforms) &&
-                    !platforms.HasFlag(Enum.Parse<Platforms>(game.Platform))) continue;
-                string? dll = Resolve(Attr(entry, "assemblypath"));
-                if (dll != null && dll.EndsWith(".dll", IgnoreCase)) yield return dll;
+                if (Attr(entry, "platforms") is { Length: > 0 } value)
+                {
+                    if (!Enum.TryParse<Platforms>(value, true, out var platforms) || (platforms & ~Platforms.Any) != 0)
+                        throw new InvalidDataException("Unknown platform in " + manifest);
+                    if (!platforms.HasFlag(Enum.Parse<Platforms>(game.Platform))) continue;
+                }
+                string dll = Resolve(Attr(entry, "assemblypath"));
+                if (dll.EndsWith(".dll", IgnoreCase)) yield return dll;
             }
         }
     }
@@ -184,15 +188,15 @@ internal sealed class BuildTrust(LocalGame game, UserConfirmation confirmation)
             string message = $"是否允许 Barotrauma 执行模组 {Path.GetFileName(folder)} 的本机编译产物？\n项目：{project}\n" +
                 string.Join("\n", changed.Select(p => $"{Path.GetRelativePath(folder, p.Key)}  SHA-256 {p.Value}"));
             choice = await confirmation.Ask(message, token);
-            if (choice == null) return "Not authorized; native approval required.";
+            if (choice == null) return "Not authorized. Use approve_dlls to request confirmation again.";
         }
         using var guard = Lock();
         state = Load(statePath, "BuildTrust");
         var declared = Assemblies(folder).ToHashSet();
         foreach (var (path, sha) in changed)
         {
-            if (!declared.Contains(path) || !File.Exists(path) || Hash(path) != sha) return "Build output changed; native approval required.";
-            if (!ask && !Trusted(state, path)) return "Project trust was revoked; native approval required.";
+            if (!declared.Contains(path) || !File.Exists(path) || Hash(path) != sha) return "Build output changed. Review with approve_dlls.";
+            if (!ask && !Trusted(state, path)) return "Project trust was revoked. Review with approve_dlls.";
             var entry = state.Elements("Assembly").SingleOrDefault(e => (string?)e.Attribute("project") == project && (string?)e.Attribute("path") == path);
             if (entry == null)
             {
@@ -207,22 +211,33 @@ internal sealed class BuildTrust(LocalGame game, UserConfirmation confirmation)
         return Authorized;
     }
 
-    internal bool HasPendingBuild(string folder)
+    internal bool HasPendingApproval(string folder)
     {
         if (!confirmation.Supported) return false;
         var state = Load(Paths.Within(game.Dir, StateFile), "BuildTrust");
-        return state.Elements("Assembly").Any(e => (string?)e.Attribute("mod") == Path.GetFileName(folder) &&
-            e.Attribute("sha256") != null);
+        var receipts = state.Elements("Assembly").Where(e => (string?)e.Attribute("mod") == Path.GetFileName(folder))
+            .Concat(state.Elements("Deployed")).Where(e => e.Attribute("sha256") != null).ToArray();
+        return receipts.Length > 0 && Assemblies(folder).Any(path =>
+            receipts.Any(e => (string?)e.Attribute("path") == path && File.Exists(path) && Hash(path) == (string?)e.Attribute("sha256")));
     }
 
-    internal void BeforeClientLaunch()
+    internal async Task BeforeClientLaunch(CancellationToken token)
     {
         if (!confirmation.Supported) return;
-        try { ApplyPending(); }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or XmlException or ArgumentException or UnauthorizedAccessException)
-        {
-            Console.Error.WriteLine("Using native plugin approval: " + ex.Message);
-        }
+        token.ThrowIfCancellationRequested();
+        ApplyPending();
+        if (File.Exists(Paths.Within(game.Dir, "config_player.xml"))) await ApproveDeployed(false, token);
+        token.ThrowIfCancellationRequested();
+    }
+
+    private static bool MergeNative(XElement native, string path, string md5)
+    {
+        string key = path.Replace(Path.DirectorySeparatorChar, '/');
+        var existing = native.Elements().Where(e => Attr(e, "filePath") == key).ToArray();
+        if (existing.Length != 0 && existing.All(e => md5.Equals(Attr(e, "hash"), IgnoreCase))) return false;
+        foreach (var old in existing) old.Remove();
+        native.Add(new XElement("ApprovedAssembly", new XAttribute("filePath", key), new XAttribute("hash", md5)));
+        return true;
     }
 
     private void ApplyPending()
@@ -245,15 +260,7 @@ internal sealed class BuildTrust(LocalGame game, UserConfirmation confirmation)
                 byte[] bytes = File.ReadAllBytes(path);
                 if (Convert.ToHexString(SHA256.HashData(bytes)) == (string?)entry.Attribute("sha256"))
                 {
-                    string key = path.Replace(Path.DirectorySeparatorChar, '/');
-                    string md5 = Convert.ToHexString(MD5.HashData(bytes));
-                    var existing = native.Elements().Where(e => Attr(e, "filePath") == key).ToArray();
-                    if (existing.Length == 0 || existing.Any(e => !md5.Equals(Attr(e, "hash"), IgnoreCase)))
-                    {
-                        foreach (var old in existing) old.Remove();
-                        native.Add(new XElement("ApprovedAssembly", new XAttribute("filePath", key), new XAttribute("hash", md5)));
-                        dirty = true;
-                    }
+                    dirty |= MergeNative(native, path, Convert.ToHexString(MD5.HashData(bytes)));
                 }
             }
             entry.Attribute("sha256")!.Remove();
